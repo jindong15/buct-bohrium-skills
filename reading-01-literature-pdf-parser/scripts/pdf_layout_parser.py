@@ -57,18 +57,24 @@ PAGE_NUM_RE = re.compile(
     re.IGNORECASE,
 )
 SECTION_HEADING_RE = re.compile(
-    r"^(?:"
+    r"^[■▪●◆•]?\s*(?:"
     r"(?P<num>\d+(?:\.\d+){0,3})\.?\s+(?P<title>\S.+)"
     r"|(?P<roman>[IVX]+)\.\s+(?P<rtitle>\S.+)"
     r"|(?P<appendix>Appendix\s+[A-Z](?:\.\d+)?)[:.\s]+(?P<atitle>\S.+)"
-    r"|(?P<named>Abstract|摘要|Introduction|引言|Related\s+Work|相关工作|Background|背景"
+    r"|(?P<named>Abstract|Conspectus|Summary|摘要|Introduction|引言|Related\s+Work|相关工作|Background|背景"
     r"|Methods?|Methodology|Materials?\s+and\s+Methods?|方法|实验|Experiments?"
     r"|Results?|Results?\s+and\s+Discussion|结果|Discussion|讨论|Limitations?|局限性"
-    r"|Conclusion(?:s)?|结论|Acknowledg(?:e)?ments?|致谢|References|Bibliography|参考文献"
-    r"|Supplementary\s+Material|Appendix|附录)\s*:?$"
+    r"|Conclusion(?:s)?(?:\s+and\s+Outlook|\s+and\s+Perspectives?)?|Outlook|结论|结语"
+    r"|Author\s+Information|Acknowledg(?:e)?ments?|致谢|References|Bibliography|参考文献"
+    r"|Supporting\s+Information|Supplementary\s+Material|Appendix|附录)\s*:?$"
     r")",
     re.IGNORECASE,
 )
+WATERMARK_RE = re.compile(
+    r"^(?:Downloaded\s+from\s+|See\s+https?://pubs\.acs\.org/sharingguidelines|Published\s+online|©\s*\d{4}\s+American\s+Chemical\s+Society)",
+    re.IGNORECASE,
+)
+REF_SPLIT_RE = re.compile(r"(?=(?:^|\s)(?:\(\d{1,3}\)|\[\d{1,3}\])\s+[A-Z\u4e00-\u9fff])")
 FOOTNOTE_START_RE = re.compile(r"^(?:[\*†‡§¶]|\d{1,2}\s+[A-Za-z\u4e00-\u9fff]|Corresponding\s+author|E-?mail:|通讯作者)", re.IGNORECASE)
 TERMINAL_PUNCT_RE = re.compile(r"[.?!。！？:：;；\"'”’\)\]]\s*$")
 
@@ -82,6 +88,7 @@ class RawBlock:
     font_size: Optional[float] = None
     is_bold: bool = False
     is_italic: bool = False
+    is_accent_color: bool = False
     has_sub_or_sup: bool = False
     extraction_method: str = "unknown"
 
@@ -150,7 +157,10 @@ def _check_pdf_header_and_encryption(pdf_path: Path) -> Tuple[bool, Optional[str
 # ---------------------------------------------------------------------------
 
 def _extract_with_fitz(pdf_path: Path) -> Tuple[List[RawPage], Dict[str, Any]]:
-    import fitz  # type: ignore
+    try:
+        import pymupdf as fitz  # type: ignore
+    except ImportError:
+        import fitz  # type: ignore
 
     doc = fitz.open(str(pdf_path))
     if doc.needs_pass:
@@ -170,28 +180,35 @@ def _extract_with_fitz(pdf_path: Path) -> Tuple[List[RawPage], Dict[str, Any]]:
     for idx in range(len(doc)):
         page = doc[idx]
         rect = page.rect
+        page_w = float(rect.width)
         raw_dict = page.get_text("dict", flags=fitz.TEXTFLAGS_TEXT)
         blocks: List[RawBlock] = []
 
         for b in raw_dict.get("blocks", []):
             if b.get("type", 0) != 0:
                 continue
-            b_lines: List[str] = []
-            span_sizes: List[float] = []
-            bold_chars = 0
-            italic_chars = 0
-            total_chars = 0
-            has_sub_sup = False
 
+            # Parse line-level geometry and typography first so we can cleanly split
+            # publisher blocks where PyMuPDF merged a heading/caption/cross-column line
+            # into an adjacent paragraph.
+            parsed_lines: List[Dict[str, Any]] = []
             for ln in b.get("lines", []):
                 spans = ln.get("spans", [])
                 if not spans:
                     continue
                 ln_text_parts: List[str] = []
-                ln_sizes = [float(s.get("size", 0.0)) for s in spans if s.get("text", "").strip()]
-                ln_origins = [float(s.get("origin", [0, 0])[1]) for s in spans if s.get("text", "").strip()]
-                med_size = statistics.median(ln_sizes) if ln_sizes else 0.0
-                med_y = statistics.median(ln_origins) if ln_origins else 0.0
+                ln_sizes: List[float] = []
+                ln_origins: List[float] = []
+                ln_fonts: Counter = Counter()
+                ln_colors: Counter = Counter()
+                bold_ch = 0
+                italic_ch = 0
+                tot_ch = 0
+                ln_sub_sup = False
+
+                non_empty_spans = [s for s in spans if s.get("text", "").strip()]
+                med_size = statistics.median([float(s.get("size", 0.0)) for s in non_empty_spans]) if non_empty_spans else 0.0
+                med_y = statistics.median([float(s.get("origin", [0, 0])[1]) for s in non_empty_spans]) if non_empty_spans else 0.0
 
                 for s in spans:
                     txt = s.get("text", "")
@@ -201,43 +218,120 @@ def _extract_with_fitz(pdf_path: Path) -> Tuple[List[RawPage], Dict[str, Any]]:
                     stripped = txt.strip()
                     if stripped:
                         sz = float(s.get("size", 0.0))
-                        span_sizes.append(sz)
+                        ln_sizes.append(sz)
+                        ln_origins.append(float(s.get("origin", [0, 0])[1]))
                         n_ch = len(stripped)
-                        total_chars += n_ch
+                        tot_ch += n_ch
                         flags = int(s.get("flags", 0))
-                        font_name = str(s.get("font", "")).lower()
-                        if (flags & 16) or "bold" in font_name or "black" in font_name or "heavy" in font_name:
-                            bold_chars += n_ch
-                        if (flags & 2) or "italic" in font_name or "oblique" in font_name:
-                            italic_chars += n_ch
-                        if flags & 1:  # PyMuPDF superscript flag
-                            has_sub_sup = True
+                        font_name = str(s.get("font", ""))
+                        font_low = font_name.lower()
+                        ln_fonts[font_name] += n_ch
+                        ln_colors[int(s.get("color", 0))] += n_ch
+                        if (flags & 16) or "bold" in font_low or "black" in font_low or "heavy" in font_low or "demi" in font_low:
+                            bold_ch += n_ch
+                        if (flags & 2) or "italic" in font_low or "oblique" in font_low:
+                            italic_ch += n_ch
+                        if flags & 1:
+                            ln_sub_sup = True
                         oy = float(s.get("origin", [0, 0])[1])
                         if med_size > 0 and sz <= 0.82 * med_size and abs(oy - med_y) >= 1.2:
-                            has_sub_sup = True
+                            ln_sub_sup = True
 
                 line_str = "".join(ln_text_parts).rstrip()
-                if line_str.strip():
-                    b_lines.append(line_str)
+                if not line_str.strip():
+                    continue
+                dom_color = ln_colors.most_common(1)[0][0] if ln_colors else 0
+                r_c, g_c, b_c = (dom_color >> 16) & 255, (dom_color >> 8) & 255, dom_color & 255
+                is_accent = (max(r_c, g_c, b_c) - min(r_c, g_c, b_c)) >= 28
+                dom_font = ln_fonts.most_common(1)[0][0] if ln_fonts else ""
+                lb = [float(x) for x in ln.get("bbox", b.get("bbox", [0, 0, 0, 0]))]
+                parsed_lines.append({
+                    "text": line_str,
+                    "bbox": lb,
+                    "font_size": round(statistics.median(ln_sizes), 2) if ln_sizes else None,
+                    "font_name": dom_font,
+                    "color": dom_color,
+                    "is_accent": is_accent,
+                    "is_bold": (tot_ch > 0 and bold_ch / tot_ch >= 0.6),
+                    "is_italic": (tot_ch > 0 and italic_ch / tot_ch >= 0.6),
+                    "has_sub_or_sup": ln_sub_sup,
+                })
 
-            verbatim = "\n".join(b_lines).strip()
-            if not verbatim:
+            if not parsed_lines:
                 continue
-            bbox = [round(float(x), 2) for x in b.get("bbox", [0, 0, 0, 0])]
-            font_sz = round(statistics.median(span_sizes), 2) if span_sizes else None
-            blocks.append(
-                RawBlock(
-                    page=idx + 1,
-                    bbox=bbox,
-                    text_verbatim=verbatim,
-                    lines=b_lines,
-                    font_size=font_sz,
-                    is_bold=(total_chars > 0 and bold_chars / total_chars >= 0.6),
-                    is_italic=(total_chars > 0 and italic_chars / total_chars >= 0.6),
-                    has_sub_or_sup=has_sub_sup,
-                    extraction_method="fitz",
+
+            # Partition parsed_lines into clean sub-blocks whenever:
+            # 1. A line jumps horizontally across the page midpoint (cross-column glue!)
+            # 2. A line begins a Figure/Table caption or explicit publisher marker (■REFERENCES)
+            # 3. Typography/accent-color flips between a heading block and regular body text
+            sub_groups: List[List[Dict[str, Any]]] = [[parsed_lines[0]]]
+            mid_x = page_w * 0.50
+            for ln in parsed_lines[1:]:
+                prev = sub_groups[-1][-1]
+                cur_txt = ln["text"].strip()
+                prev_txt = prev["text"].strip()
+                prev_side = -1 if prev["bbox"][2] < mid_x + 15 else (1 if prev["bbox"][0] > mid_x - 15 else 0)
+                cur_side = -1 if ln["bbox"][2] < mid_x + 15 else (1 if ln["bbox"][0] > mid_x - 15 else 0)
+                col_jump = (prev_side != 0 and cur_side != 0 and prev_side != cur_side)
+                prev_w = prev["bbox"][2] - prev["bbox"][0]
+                cur_w = ln["bbox"][2] - ln["bbox"][0]
+                span_jump = (abs(ln["bbox"][0] - prev["bbox"][0]) > page_w * 0.25 and max(prev_w, cur_w) > page_w * 0.55)
+                starts_caption_or_marker = bool(
+                    FIGURE_CAPTION_RE.match(cur_txt)
+                    or TABLE_CAPTION_RE.match(cur_txt)
+                    or re.match(r"^[■▪●]\s*[A-Z]", cur_txt)
                 )
-            )
+                grp_first_txt = sub_groups[-1][0]["text"].strip()
+                prev_styled_heading = prev["is_bold"] or prev["is_accent"]
+                cur_styled_heading = ln["is_bold"] or ln["is_accent"]
+                prev_is_heading_line = bool(
+                    len(grp_first_txt) <= 110
+                    and SECTION_HEADING_RE.match(grp_first_txt)
+                    and (prev_styled_heading or (prev["font_size"] or 0) > (ln["font_size"] or 0) + 0.6)
+                )
+                cur_is_heading_line = bool(
+                    len(cur_txt) <= 110
+                    and SECTION_HEADING_RE.match(cur_txt)
+                    and (cur_styled_heading or (ln["font_size"] or 0) > (prev["font_size"] or 0) + 0.6)
+                )
+                # Keep wrapped multi-line heading together if font+color match; split when switching to body!
+                same_heading_style = (prev["font_name"] == ln["font_name"] and prev["color"] == ln["color"] and prev["font_size"] == ln["font_size"])
+                heading_flip = (
+                    (prev_is_heading_line and not same_heading_style and not cur_styled_heading)
+                    or (cur_is_heading_line and not same_heading_style)
+                )
+
+                if col_jump or span_jump or starts_caption_or_marker or heading_flip:
+                    sub_groups.append([ln])
+                else:
+                    sub_groups[-1].append(ln)
+
+            for grp in sub_groups:
+                g_lines = [g["text"] for g in grp]
+                verbatim = "\n".join(g_lines).strip()
+                if not verbatim:
+                    continue
+                g_bbox = [
+                    round(min(g["bbox"][0] for g in grp), 2),
+                    round(min(g["bbox"][1] for g in grp), 2),
+                    round(max(g["bbox"][2] for g in grp), 2),
+                    round(max(g["bbox"][3] for g in grp), 2),
+                ]
+                sizes = [g["font_size"] for g in grp if g["font_size"] is not None]
+                blocks.append(
+                    RawBlock(
+                        page=idx + 1,
+                        bbox=g_bbox,
+                        text_verbatim=verbatim,
+                        lines=g_lines,
+                        font_size=round(statistics.median(sizes), 2) if sizes else None,
+                        is_bold=(sum(1 for g in grp if g["is_bold"]) / len(grp) >= 0.6),
+                        is_italic=(sum(1 for g in grp if g["is_italic"]) / len(grp) >= 0.6),
+                        is_accent_color=(sum(1 for g in grp if g["is_accent"]) / len(grp) >= 0.6),
+                        has_sub_or_sup=any(g["has_sub_or_sup"] for g in grp),
+                        extraction_method="fitz",
+                    )
+                )
 
         try:
             img_count = len(page.get_images(full=False))
@@ -629,10 +723,11 @@ def _normalize_hf_signature(text: str) -> str:
 
 
 def detect_headers_and_footers(pages: List[RawPage]) -> Dict[int, set]:
-    """Identify block indices per page belonging to running headers, footers, or margin line numbers."""
+    """Identify block indices per page belonging to running headers, footers, side-margin watermarks, or line numbers."""
     n_pages = len(pages)
     top_sigs: Counter = Counter()
     bot_sigs: Counter = Counter()
+    side_sigs: Counter = Counter()
 
     for p in pages:
         for b in p.blocks:
@@ -644,6 +739,8 @@ def detect_headers_and_footers(pages: List[RawPage]) -> Dict[int, set]:
                 top_sigs[sig] += 1
             elif y0 >= p.height * 0.90:
                 bot_sigs[sig] += 1
+            if x1 <= p.width * 0.095 or x0 >= p.width * 0.905:
+                side_sigs[sig] += 1
 
     repeat_threshold = max(2, math.ceil(n_pages * 0.35)) if n_pages >= 3 else 999999
     hf_indices: Dict[int, set] = {p.page: set() for p in pages}
@@ -657,17 +754,23 @@ def detect_headers_and_footers(pages: List[RawPage]) -> Dict[int, set]:
             sig = _normalize_hf_signature(txt)
             in_top = y1 <= p.height * 0.10
             in_bot = y0 >= p.height * 0.90
+            in_side = (x1 <= p.width * 0.095 or x0 >= p.width * 0.905)
 
-            # Repeating running header/footer
+            # Repeating running header/footer/sidebar watermark
             if in_top and top_sigs[sig] >= repeat_threshold and len(txt) <= 180:
                 hf_indices[p.page].add(i)
             elif in_bot and bot_sigs[sig] >= repeat_threshold and len(txt) <= 180:
+                hf_indices[p.page].add(i)
+            elif in_side and side_sigs[sig] >= repeat_threshold and len(txt) <= 260:
+                hf_indices[p.page].add(i)
+            # Explicit publisher download/copyright watermarks in margins
+            elif (in_top or in_bot or in_side) and WATERMARK_RE.match(txt):
                 hf_indices[p.page].add(i)
             # Standalone page numbers in top/bottom bands
             elif (in_top or in_bot) and PAGE_NUM_RE.match(txt):
                 hf_indices[p.page].add(i)
             # Vertical margin line numbers (e.g. manuscript review PDFs)
-            elif (x1 <= p.width * 0.085 or x0 >= p.width * 0.915) and re.fullmatch(r"[\d\s]+", txt):
+            elif in_side and re.fullmatch(r"[\d\s]+", txt):
                 hf_indices[p.page].add(i)
 
     return hf_indices
@@ -830,6 +933,7 @@ def order_page_blocks(page: RawPage, hf_set: set) -> Tuple[List[Dict[str, Any]],
                     "font_size": b.font_size,
                     "is_bold": b.is_bold,
                     "is_italic": b.is_italic,
+                    "is_accent_color": b.is_accent_color,
                     "has_sub_or_sup": b.has_sub_or_sup,
                     "text_verbatim": b.text_verbatim,
                     "text_normalized": normalize_text(b.text_verbatim),
@@ -1007,23 +1111,23 @@ def classify_and_audit(
 
         # Heading detection
         h_match = SECTION_HEADING_RE.match(txt)
+        styled_heading = b["is_bold"] or b.get("is_accent_color", False)
         looks_like_heading = (
             len(txt) <= 140
             and not txt.endswith(".")
             and (
-                (h_match is not None and (b["is_bold"] or (fs is not None and fs >= body_fs * 1.05) or len(txt) <= 60))
-                or (fs is not None and fs >= body_fs * 1.18 and b["is_bold"] and len(txt) <= 100)
+                (h_match is not None and (styled_heading or (fs is not None and fs >= body_fs * 1.05) or len(txt) <= 65))
+                or (fs is not None and fs >= body_fs * 1.18 and styled_heading and len(txt) <= 100)
             )
         )
 
         if looks_like_heading:
-            lower = txt.lower()
-            if re.match(r"^(?:abstract|摘要)\b", lower):
+            lower = re.sub(r"^[■▪●◆•]\s*", "", txt).lower()
+            if re.match(r"^(?:abstract|conspectus|summary|摘要)\b", lower):
                 in_abstract = True
                 in_references = False
                 b["role"] = "abstract_heading"
-                # If abstract text is inline after "Abstract." / "Abstract:"
-                rest = re.sub(r"^(?:abstract|摘要)\s*[:.：—–-]?\s*", "", txt, flags=re.IGNORECASE)
+                rest = re.sub(r"^(?:abstract|conspectus|summary|摘要)\s*[:.：—–-]?\s*", "", txt, flags=re.IGNORECASE)
                 if len(rest) > 25:
                     abstract_blocks.append(b)
                 continue
@@ -1062,13 +1166,20 @@ def classify_and_audit(
             })
             continue
 
+        # Inline Abstract / Conspectus paragraph (e.g. ACS "CONSPECTUS: ..." or "Abstract—...")
+        if b["page"] == 1 and not seen_first_section and re.match(r"^(?:abstract|conspectus|summary|摘要)\s*[:.：—–-]", txt, re.IGNORECASE):
+            in_abstract = True
+            b["role"] = "abstract"
+            abstract_blocks.append(b)
+            continue
+
         # Authors / affiliations region between title and first section/abstract on page 1
         if b["page"] == 1 and passed_title and not seen_first_section and not in_abstract:
-            if len(txt) <= 320 and not re.match(r"^(?:abstract|摘要)\b", txt, re.IGNORECASE):
+            if len(txt) <= 320 and not re.match(r"^(?:abstract|conspectus|summary|摘要)\b", txt, re.IGNORECASE):
                 b["role"] = "authors_or_affiliation"
                 authors_blocks.append(b)
                 continue
-            elif re.match(r"^(?:abstract|摘要)\b", txt, re.IGNORECASE):
+            elif re.match(r"^(?:abstract|conspectus|summary|摘要)\b", txt, re.IGNORECASE):
                 in_abstract = True
                 b["role"] = "abstract"
                 abstract_blocks.append(b)
@@ -1081,13 +1192,16 @@ def classify_and_audit(
 
         if in_references:
             b["role"] = "reference"
-            references.append({
-                "ref_index": len(references) + 1,
-                "block_id": b["block_id"],
-                "page": b["page"],
-                "bbox": b["bbox"],
-                "text": txt,
-            })
+            # Split blocks containing multiple numbered references like "(4) ... (5) ..."
+            chunks = [c.strip() for c in REF_SPLIT_RE.split(txt) if c.strip()]
+            for ch in (chunks if len(chunks) > 1 else [txt]):
+                references.append({
+                    "ref_index": len(references) + 1,
+                    "block_id": b["block_id"],
+                    "page": b["page"],
+                    "bbox": b["bbox"],
+                    "text": ch,
+                })
             continue
 
         # Display equation detection

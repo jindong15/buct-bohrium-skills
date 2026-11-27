@@ -48,8 +48,11 @@ def _detect_tesseract_lang(requested: Optional[str]) -> str:
 
 def _render_page_png(pdf_path: Path, page_num: int, out_png: Path, dpi: int = 220, clip_bbox: Optional[List[float]] = None) -> Tuple[bool, str]:
     out_png.parent.mkdir(parents=True, exist_ok=True)
-    if importlib.util.find_spec("fitz") is not None:
-        import fitz  # type: ignore
+    if importlib.util.find_spec("pymupdf") is not None or importlib.util.find_spec("fitz") is not None:
+        try:
+            import pymupdf as fitz  # type: ignore
+        except ImportError:
+            import fitz  # type: ignore
 
         doc = fitz.open(str(pdf_path))
         if page_num < 1 or page_num > len(doc):

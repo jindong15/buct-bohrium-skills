@@ -271,7 +271,10 @@ def _extract_tables_pdfplumber(pdf_path: Path) -> List[Dict[str, Any]]:
 
 
 def _extract_tables_fitz(pdf_path: Path) -> List[Dict[str, Any]]:
-    import fitz  # type: ignore
+    try:
+        import pymupdf as fitz  # type: ignore
+    except ImportError:
+        import fitz  # type: ignore
 
     extracted: List[Dict[str, Any]] = []
     doc = fitz.open(str(pdf_path))
