@@ -1,21 +1,28 @@
 # BUCT Bohrium Playground Skills (`buct-bohrium-skills`)
 
-Open-source Agent Skills developed for the **Bohrium Science Space Campus Challenge · Beijing University of Chemical Technology (BUCT) Station — Period 1 (AI Literature Reading & Academic Writing)**.
+Complete open-source collection of **all 10 Period 1 Agent Skills** developed for the **Bohrium Science Space Campus Challenge · Beijing University of Chemical Technology (BUCT) Station — Period 1 (AI Literature Reading & Academic Writing)**.
 
-## Included Skills
+## All 10 Included Skills
 
-| Challenge | Challenge ID | Skill Directory | Highlights |
-|---|---|---|---|
-| **阅读01｜文献文档解析** (Literature Document Parsing) | `product-arena-08-3027d350` | [`reading-01-literature-pdf-parser/`](./reading-01-literature-pdf-parser) | Adaptive multi-backend PDF layout parser (`fitz`/`pdfplumber`/`pdftotext`/`pypdf`), spanning-band + x-gutter multi-column reading order, header/footer separation, ruled + `booktabs` + cross-page table reconstruction (JSON/Markdown/HTML), quality-gated visual cropping & Tesseract TSV OCR, deterministic Harbor contract auditor. |
-| **阅读15｜文献知识图谱构建** (Literature Knowledge Graph Construction) | `product-arena-10-760d1a0b` | [`reading-15-literature-kg-builder/`](./reading-15-literature-kg-builder) | Multi-paper & JATS XML corpus ingestion with strict paper metadata isolation, 100% verbatim `(source_id, paragraph_id, quote)` grounding verifier (blocking fabricated PDF page numbers), conservative cross-paper entity alignment & conflict registry (with `--base-graph` incremental updates), executable `>= 4`-query engine with `indeterminable` handling, GraphML/Mermaid/Markdown/PNG export. |
+| Track | Challenge | Challenge ID | Skill Directory | Core Deterministic Tooling |
+|---|---|---|---|---|
+| **Reading** | 阅读01｜文献文档解析 | `product-arena-08-3027d350` | [`reading-01-literature-pdf-parser/`](./reading-01-literature-pdf-parser) | Multi-column layout parser, side-margin watermark removal, accent-color heading split, ruled + `booktabs` + cross-page tables, quality-gated OCR, Harbor contract validator |
+| **Reading** | 阅读03｜文献翻译 | `product-arena-01-5a9928c1` | [`reading-03-literature-translator/`](./reading-03-literature-translator) | Multi-format segmenter & acronym harvester, glossary lock, numeric/citation/negation/hedge back-verifier |
+| **Reading** | 阅读10｜文献总结与结构化笔记 | `product-arena-06-6d8cf72b` | [`reading-10-literature-notes/`](./reading-10-literature-notes) | Section-order paper indexer, standardized paper card, verbatim quote back-link verifier & Markdown exporter |
+| **Reading** | 阅读14｜Nanopublication | `product-arena-09-0e8befd4` | [`reading-14-nanopublication/`](./reading-14-nanopublication) | Atomic claim auditor, controlled predicate vocabulary, four-graph **TriG** (`.trig`) & **JSON-LD** compiler |
+| **Reading** | 阅读15｜文献知识图谱构建 | `product-arena-10-760d1a0b` | [`reading-15-literature-kg-builder/`](./reading-15-literature-kg-builder) | Two-paper JATS corpus & XML formula ingestion, verbatim provenance verifier, conservative alignment & incremental update, executable 4-query engine, GraphML/Mermaid export |
+| **Writing** | 写作02｜学术语言润色 | `product-arena-02-7051d92d` | [`writing-02-academic-polishing/`](./writing-02-academic-polishing) | Two-channel edit + audit guard checking numeric/citation invariance, hedge-strength conservation, negation retention & glossary consistency |
+| **Writing** | 写作04｜参考文献与引用管理 | `product-arena-03-429cc14d` | [`writing-04-reference-manager/`](./writing-04-reference-manager) | BibTeX/RIS/JSON parser, explainable deduplication (incl. preprint-vs-published), bidirectional citation renumbering, GB/T 7714-2015 / APA 7th / BibTeX formatter |
+| **Writing** | 写作08｜引言与相关工作写作 | `product-arena-04-4b82ad21` | [`writing-08-intro-related-work/`](./writing-08-intro-related-work) | Corpus evidence-bank indexer, taxonomy-grouping check, zero-hallucinated-citation & 1-to-1 contribution auditor |
+| **Writing** | 写作09｜方法与实验章节写作 | `product-arena-05-64faa4a2` | [`writing-09-methods-experiments/`](./writing-09-methods-experiments) | Multi-file config/code/log fact ledger, cross-file conflict & missing-reproducibility detector, parameter-table ↔ text consistency verifier |
+| **Writing** | 写作13｜LaTeX 写作与编译 | `product-arena-07-865de7e4` | [`writing-13-latex-author-compile/`](./writing-13-latex-author-compile) | TeX toolchain probe, static `.tex`/`.bib` linter, converged multi-pass compiler, root-cause `.log` parser & PDF→PNG visual previewer |
 
-## Quick Self-Test Verification (Zero External Dependencies)
+## Zero-Dependency Verification Suite
 
-Both Skills include standalone end-to-end verification suites using Python 3.8+ standard library only:
+Every Skill ships an independent self-test runnable with Python 3.8+ standard library only:
 
 ```bash
-python3 reading-01-literature-pdf-parser/examples/self_test.py
-python3 reading-15-literature-kg-builder/examples/self_test.py
+for t in */examples/self_test.py; do python3 "$t"; done
 ```
 
 ## License
