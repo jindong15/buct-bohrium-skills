@@ -1,75 +1,69 @@
 ---
 name: latex-author-compile
-description: Reproducible LaTeX authoring, static .tex/.bib hygiene auditing, root-cause compiler log diagnosis, multi-pass converged compilation (pdflatex/xelatex/lualatex + bibtex/biber), Overfull hbox & undefined-ref detection, rendered PDF-to-PNG visual preview generation, and Harbor output_contract validation. Use whenever creating, repairing, adapting templates, or compiling LaTeX manuscripts.
+description: Context-efficient, adaptive LaTeX authoring, template adaptation, root-cause error repair, converged multi-pass compilation (pdflatex/xelatex/lualatex + bibtex/biber), compiled-PDF quality auditing (??/blank-page/overflow detection + PNG visual previews), and Harbor output_contract validation. Use for creating, repairing, adapting, or compiling LaTeX manuscripts.
 ---
 
-# LaTeX Authoring & Compilation Skill (Writing 13)
+# LaTeX Authoring & Compilation Skill (Writing 13 — v2)
 
-Delivers **clean, editable, reproducibly compilable `.tex` manuscripts** backed by static `.tex`/`.bib` linting, multi-pass compilation convergence, root-cause `.log` diagnosis, Overfull-box & undefined-reference auditing, and rendered PDF/PNG previews for visual inspection.
-
----
-
-## Core Operating Rules (Non-Negotiable)
-
-1. **Probe TeX Environment & Project Structure First**: Read `/input/task.md` and `/input/case.json`, then run `scripts/latex_build_and_audit.py --mode probe` to inspect installed TeX engines (`xelatex`, `pdflatex`, `lualatex`, `bibtex`, `biber`), fonts, `.cls`/`.sty` availability, and auto-detect CJK/Unicode needs.
-2. **Deliver Clean Editable `.tex` Source (Not Just PDF)**: Always place the clean, maintainable `.tex` (and `.bib` / helper files) under `/app/output/` alongside the compiled `.pdf`, compilation log, and rendered page PNG previews (`/app/output/previews/page_*.png`).
-3. **Never Mask Layout Bugs with Ugly Hacks**: Use `booktabs` (`\toprule`, `\midrule`, `\bottomrule`), `tabularx`/`p{...}`/longtable for wide or multi-page tables instead of shrinking tables with `\resizebox{\textwidth}{!}`. Fix root causes of `Overfull \hbox` clipping, undefined `\ref`/`\cite`, and package load-order conflicts (e.g., load `hyperref` last, except `cleveref`).
-4. **Multi-Pass Convergence & Root-Cause Log Diagnosis**: Never stop at a single pass or the first cascading TeX error. Run full `engine -> bibtex/biber -> engine -> engine` convergence until zero fatal errors and zero undefined references/citations remain.
-5. **Honest Missing-Dependency Reporting**: If a required proprietary `.cls`, TeX package, or system font is genuinely absent from the container (`kpsewhich` / `fc-list` confirms missing), NEVER fake compilation success—document the exact missing dependency, minimal workaround (if requested), and exact build command in `uncertainty` and `build_environment`.
+Adaptive, contract-first workflow for **all three LaTeX task types**: (A) diagnosing & repairing broken `.tex` projects, (B) migrating/adapting manuscripts to target journal/thesis templates, and (C) authoring clean compilable `.tex` + `.bib` from notes/Markdown/data.
 
 ---
 
-## Bundled Scripts & Resources (`SKILL_DIR` = `/skills/weekly-skill`)
+## Budget & Context Rules (Fast, Zero Dead-Ends)
 
-| File | Purpose | Dependencies |
-|---|---|---|
-| `scripts/latex_build_and_audit.py` | `--mode probe` checks TeX engines/fonts/project files; `--mode lint` checks balanced environments, `\label`/`\ref`, `\cite`↔`.bib`, `hyperref` order, `booktabs`, and `\resizebox` hacks; `--mode build` executes converged multi-pass compilation, parses `.log` root-cause errors/Overfull boxes/undefined refs, renders PDF→PNG previews, and validates `/app/output/result.json`. | Stdlib + installed TeX tools & optional `pymupdf`/`pdftoppm` |
-| `references/latex_error_playbook_and_hygiene.md` | Root-cause error taxonomy, package ordering rules, math/table hygiene checklist, and reproducible build record schema. | Reference doc |
-| `examples/minimal_example.md` | Minimal illustrative LaTeX project, commands, and clearly labeled example output. | Example doc |
-| `examples/self_test.py` | Zero-dependency end-to-end test verifying static linting (catching unbalanced envs, missing `\label`, orphan `\cite`, `hyperref` order), log error parsing, and contract validation. | Python 3.8+ stdlib |
+1. **Read `/input/task.md` & `/input/case.json` FIRST**: Identify exact `case_id`, every required `output_contract` field, expected output filenames, and whether `/input/` contains an existing `.tex` project, a `.cls`/`.sty` template, or raw manuscript material.
+2. **One-Command Probe**: Run `latex_toolkit.py --mode inspect` once to discover ALL `.tex`/`.bib`/`.cls`/`.sty` files, CJK/Unicode needs, available TeX engines (`xelatex`/`pdflatex`/`lualatex`/`bibtex`/`biber`), and `output_contract` keys. Never hardcode `main.tex`—use the actual discovered entry `.tex`!
+3. **Checkpoint Early (~50% Budget)**: Once a first clean compile succeeds, immediately save editable `.tex`/`.bib`, compiled `.pdf`, rendered PNG previews (`/app/output/previews/`), and a valid `/app/output/result.json` before polishing layout/warnings.
+4. **Never Mask Bugs or Fake Builds**: Use `booktabs` + `tabularx`/`longtable`/`p{}` instead of `\resizebox` distortion. If a proprietary `.cls`/font/package is confirmed absent via `kpsewhich`/`fc-list`, document the exact missing dependency honestly in `uncertainty` and `build_environment` rather than faking success.
 
 ---
 
-## Step-by-Step Workflow
+## Bundled Files (`SKILL_DIR` = `/skills/weekly-skill`)
 
-### Step 1 — Probe TeX Toolchain & Lint Existing Project (1 call)
+| File | Purpose |
+|---|---|
+| `scripts/latex_toolkit.py` | Single unified zero-dependency CLI: `--mode inspect` (env + project + contract scan), `--mode build` (smart fail-fast Pass 1 + auto `bibtex`/`biber` + convergence passes + root-cause `.log` diagnosis + **compiled-PDF `??`/blank-page check** + PNG page previews), `--mode validate` (advisory lint + Harbor `output_contract` & artifact check). |
+| `references/latex_production_templates.md` | Copy-ready TeX Live templates (English `article`, CJK `ctexart`, `booktabs`+`tabularx` wide tables, `longtable`, `amsmath`+`siunitx` equations) & root-cause error fixes. |
+| `examples/minimal_example.md` | Minimal illustrative commands & example `result.json` (`[EXAMPLE]`). |
+| `examples/self_test.py` | Zero-dependency end-to-end verification suite. |
+
+---
+
+## 3-Step Execution Workflow
+
+### Step 1 — Inspect Project, TeX Toolchain & Contract (1 call)
 ```bash
 SKILL_DIR="/skills/weekly-skill"
 mkdir -p /app/work/tex /app/output/previews
-python3 "$SKILL_DIR/scripts/latex_build_and_audit.py" \
-  --mode probe \
-  --project-dir /input \
-  --out /app/work/tex/env_probe.json
+python3 "$SKILL_DIR/scripts/latex_toolkit.py" \
+  --mode inspect --input-dir /input --out /app/work/tex/inspect.json
 ```
-Copy editable sources into `/app/work/tex/src/`, run static lint to spot structural issues before compiling:
-```bash
-python3 "$SKILL_DIR/scripts/latex_build_and_audit.py" \
-  --mode lint \
-  --tex /app/work/tex/src/main.tex \
-  --out /app/work/tex/lint_report.json
-```
+Check `entry_tex_candidates`, `recommended_engine`, `local_cls_sty`, `cjk_detected`, and `contract_keys` in `inspect.json`:
+- **Repair / Template-Adapt mode**: Copy `/input/` project files into `/app/work/tex/src/` and run Step 2 immediately on the actual entry `.tex` to capture baseline errors before editing.
+- **Author-from-Scratch mode**: Create clean modular `.tex` + `.bib` in `/app/work/tex/src/` using `references/latex_production_templates.md`, matching every requirement in `/input/task.md`.
 
-### Step 2 — Edit `.tex` / `.bib` Cleanly & Run Converged Multi-Pass Build
+### Step 2 — Converged Multi-Pass Build, Log Diagnosis & PDF Audit
 ```bash
-python3 "$SKILL_DIR/scripts/latex_build_and_audit.py" \
-  --mode build \
-  --tex /app/work/tex/src/main.tex \
-  --engine auto \
-  --preview-dir /app/output/previews \
+python3 "$SKILL_DIR/scripts/latex_toolkit.py" \
+  --mode build --tex /app/work/tex/src/<entry>.tex \
+  --engine auto --preview-dir /app/output/previews \
   --out /app/work/tex/build_report.json
 ```
-Inspect `/app/work/tex/build_report.json` (`errors[]`, `undefined_refs[]`, `undefined_citations[]`, `overfull_boxes[]`, `rendered_previews[]`):
-- Fix root causes in `.tex`/`.bib` and rebuild until `compile_succeeded: true`, `undefined_refs == []`, `undefined_citations == []`, and severe `Overfull \hbox` (`> 10pt`) are eliminated.
-- Visually inspect `/app/output/previews/page_*.png` when vision is available to confirm clean equations, tables, and margins.
+How `--mode build` saves turns:
+- If Pass 1 hits a fatal error, it **stops immediately** and prints exact `file:line`, `root_cause`, and `fix_hint` (no wasted passes!).
+- If Pass 1 succeeds, it detects `\bibliography`/`\addbibresource` across **main + `\input` subfiles**, runs `bibtex`/`biber` + convergence passes, audits the compiled PDF for literal `??`/`[?]` or blank pages, and renders PNG previews of pages into `/app/output/previews/`.
+- Fix root causes (missing packages, math/brace errors, `\label`/`\ref`/`\cite` mismatches, severe `Overfull \hbox > 10pt`) and re-run until `compile_succeeded: true`, `undefined_references == []`, `undefined_citations == []`, and `pdf_audit.unresolved_markers == []`.
+- Inspect rendered PNG previews (`/app/output/previews/page_*.png`) if vision is available to verify clean math, tables, and margins.
 
-### Step 3 — Copy Final Editable Sources, Assemble `result.json` & Validate Contract
-Copy final `.tex`, `.bib`, `.pdf`, and compilation log into `/app/output/`, write `/app/output/result.json` with all `output_contract` fields + `case_id` + `build_environment` (TeX distro, engine, passes, packages, fonts) + `status`, `sources`, `uncertainty`, and `change_records`, then validate:
+### Step 3 — Deliver Editable Sources & Run Final Contract Gate
+1. Copy final editable `.tex`, `.bib`, any required local `.cls`/`.sty`, compiled `.pdf`, and `.log` into `/app/output/`.
+2. Write `/app/output/result.json` populating **every key in `/input/case.json`'s `output_contract`** plus `case_id`, `status`, `build_environment` (engine, version, exact compile commands, passes, packages, fonts), `sources`, `uncertainty`, and `change_records` (recording every fix with `file:line` & rationale).
+3. Run final validation:
 ```bash
-python3 "$SKILL_DIR/scripts/latex_build_and_audit.py" \
-  --mode validate \
-  --tex /app/output/main.tex \
-  --result /app/output/result.json \
-  --case /input/case.json \
-  --out /app/work/tex/final_validation.json
+python3 "$SKILL_DIR/scripts/latex_toolkit.py" \
+  --mode validate --tex /app/output/<entry>.tex \
+  --build-report /app/work/tex/build_report.json \
+  --result /app/output/result.json --case /input/case.json \
+  --out /app/work/tex/validation_report.json
 ```
-Fix any reported issue until `passed: true` and `error_count: 0`.
+Fix any error until `passed: true` and `error_count: 0`.

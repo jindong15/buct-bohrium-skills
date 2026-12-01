@@ -20,7 +20,7 @@ import importlib.util
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 CONTINUED_RE = re.compile(r"\(\s*(?:cont(?:inued|\.)?|续|续表)\s*\)|续表", re.IGNORECASE)
@@ -228,7 +228,62 @@ def _grid_to_html(grid: List[List[str]], header_rows: int, merged_cells: List[Di
     return "\n".join(out)
 
 
-def _extract_tables_pdfplumber(pdf_path: Path) -> List[Dict[str, Any]]:
+def _select_candidate_pages(pdf_path: Path, parsed_doc: Optional[Dict[str, Any]], total_pages: int) -> Optional[Set[int]]:
+    """
+    Pick only pages likely to contain real tables to avoid slow full-document pdfplumber
+    sweeps on 15-50 page scientific PDFs (saves runtime & prevents chemical-scheme noise).
+    Short PDFs (<= 6 pages) return None (scan all pages); longer PDFs return caption pages
+    (+1 for cross-page continuation) plus pages with >= 3 horizontal rules.
+    """
+    if total_pages <= 6:
+        return None
+
+    cand: Set[int] = set()
+    if parsed_doc:
+        for cap in parsed_doc.get("document_structure", {}).get("table_captions", []):
+            p = int(cap.get("page", 0))
+            if 1 <= p <= total_pages:
+                cand.add(p)
+                if p + 1 <= total_pages:
+                    cand.add(p + 1)
+
+    has_fitz = importlib.util.find_spec("pymupdf") is not None or importlib.util.find_spec("fitz") is not None
+    if not has_fitz:
+        # Let pdfplumber loop do fast per-page line-count pre-check
+        return None
+
+    try:
+        try:
+            import pymupdf as fitz  # type: ignore
+        except ImportError:
+            import fitz  # type: ignore
+        doc = fitz.open(str(pdf_path))
+        if not doc.needs_pass:
+            for p_idx in range(len(doc)):
+                p_num = p_idx + 1
+                if p_num in cand:
+                    continue
+                page = doc[p_idx]
+                pw = max(1.0, float(page.rect.width))
+                h_rules = 0
+                for d in page.get_drawings():
+                    r = d.get("rect")
+                    if r is None:
+                        continue
+                    w = float(r.x1 - r.x0)
+                    h = float(r.y1 - r.y0)
+                    if w >= pw * 0.25 and h <= 3.0:
+                        h_rules += 1
+                if h_rules >= 3:
+                    cand.add(p_num)
+        doc.close()
+    except Exception:
+        return None
+
+    return cand
+
+
+def _extract_tables_pdfplumber(pdf_path: Path, parsed_doc: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     import pdfplumber  # type: ignore
 
     extracted: List[Dict[str, Any]] = []
@@ -242,11 +297,26 @@ def _extract_tables_pdfplumber(pdf_path: Path) -> List[Dict[str, Any]]:
             "intersection_tolerance": 5,
         }),
     ]
+    caption_pages = {
+        int(c.get("page", 0))
+        for c in (parsed_doc or {}).get("document_structure", {}).get("table_captions", [])
+    }
 
     with pdfplumber.open(str(pdf_path)) as pdf:
+        total_pages = len(pdf.pages)
+        candidate_pages = _select_candidate_pages(pdf_path, parsed_doc, total_pages)
         for p_idx, page in enumerate(pdf.pages, start=1):
+            if candidate_pages is not None and p_idx not in candidate_pages:
+                continue
+            if candidate_pages is None and total_pages > 6 and p_idx not in caption_pages:
+                if len(getattr(page, "lines", []) or []) + len(getattr(page, "rects", []) or []) < 3:
+                    continue
             page_tables: List[Dict[str, Any]] = []
             for strat_name, settings in strategies:
+                # Only run booktabs_hybrid on pages that either have horizontal lines or a table caption
+                if strat_name == "booktabs_hybrid" and p_idx not in caption_pages:
+                    if len(getattr(page, "lines", []) or []) + len(getattr(page, "rects", []) or []) < 3:
+                        continue
                 try:
                     found = page.find_tables(table_settings=settings) or []
                 except Exception:
@@ -259,6 +329,12 @@ def _extract_tables_pdfplumber(pdf_path: Path) -> List[Dict[str, Any]]:
                     grid = _normalize_grid(tb.extract() or [])
                     if not _is_plausible_table(grid):
                         continue
+                    # Reject chemical-scheme/diagram fragments on non-caption pages with mostly tiny symbols
+                    if strat_name == "booktabs_hybrid" and p_idx not in caption_pages:
+                        cells = [c for r in grid for c in r if c.strip()]
+                        short_ratio = sum(1 for c in cells if len(c) <= 2) / max(1, len(cells))
+                        if short_ratio > 0.65:
+                            continue
                     page_tables.append({
                         "page": p_idx,
                         "bbox": bbox,
@@ -428,12 +504,12 @@ def extract_tables(pdf_path: Path, parsed_doc_path: Optional[Path], out_dir: Pat
 
     if importlib.util.find_spec("pdfplumber") is not None:
         try:
-            raw_tables = _extract_tables_pdfplumber(pdf_path)
+            raw_tables = _extract_tables_pdfplumber(pdf_path, parsed_doc)
             backend_used = "pdfplumber"
         except Exception:
             raw_tables = []
 
-    if not raw_tables and importlib.util.find_spec("fitz") is not None:
+    if not raw_tables and (importlib.util.find_spec("pymupdf") is not None or importlib.util.find_spec("fitz") is not None):
         try:
             raw_tables = _extract_tables_fitz(pdf_path)
             backend_used = "fitz"

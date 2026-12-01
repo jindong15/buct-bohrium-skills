@@ -1,20 +1,11 @@
 #!/usr/bin/env python3
 """
-self_test.py — Zero-dependency end-to-end verification suite for the
-literature-pdf-parser Skill.
+self_test.py — Zero-dependency end-to-end verification suite for
+literature-pdf-parser (v3).
 
-Synthesizes two minimal valid PDFs inside a temporary directory:
-  1. A 3-page two-column scientific mini-paper containing:
-     - Repeating running headers & bottom page numbers
-     - Full-width title & abstract spanning both columns
-     - Left-column & right-column blocks intentionally stored out of order in the PDF stream
-       (verifying our multi-column reading-order reconstruction!)
-     - Numbered section headings, display equation, figure caption, table caption,
-       aligned tabular block, and references
-  2. A mock encrypted PDF containing /Encrypt (verifying honest refusal!)
-
-Runs env_probe.py, pdf_layout_parser.py, table_reconstructor.py, ocr_and_render.py,
-and validate_contract.py end-to-end and asserts every invariant.
+Tests BOTH the unified 1-command `parse_scientific_pdf.py` pipeline (compact
+`agent_digest.md`, companion artifact mirroring, layout reading order, header/footer
+separation, table extraction, encrypted PDF refusal) AND `validate_contract.py`.
 """
 
 from __future__ import annotations
@@ -53,7 +44,6 @@ def build_synthetic_pdf(out_path: Path, page_streams: List[str], encrypted: bool
         objects.append(body.encode("latin-1"))
         return len(objects)
 
-    # Object 1: Catalog, Object 2: Pages (placeholders patched below)
     add_obj("<< /Type /Catalog /Pages 2 0 R >>")
     add_obj("PAGES_PLACEHOLDER")
     f1_id = add_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
@@ -109,17 +99,16 @@ def run_cmd(args: List[str], expect_rc: int = 0) -> subprocess.CompletedProcess:
 
 
 def main() -> int:
-    with tempfile.TemporaryDirectory(prefix="lit_pdf_parser_test_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="lit_pdf_parser_v3_") as tmp:
         root = Path(tmp)
-        pdf_path = root / "synthetic_paper.pdf"
+        in_dir = root / "input"
+        in_dir.mkdir()
+        pdf_path = in_dir / "synthetic_paper.pdf"
         enc_pdf_path = root / "encrypted_paper.pdf"
-        case_path = root / "case.json"
-        work_dir = root / "work"
+        case_path = in_dir / "case.json"
+        work_dir = root / "work" / "parse"
         out_dir = root / "output"
-        out_dir.mkdir(parents=True, exist_ok=True)
 
-        # Page 1: Spanning title + abstract, then RIGHT column written BEFORE LEFT column in PDF stream
-        # to prove multi-column reading-order reconstruction actually reorders them!
         p1 = "\n".join([
             _make_bt(50, 760, "F1", 8, ["Journal of Synthetic Science Vol. 12 (2026)"]),
             _make_bt(60, 710, "F2", 16, ["Layout-Aware Polymer Membrane Characterization for CO2 Capture"]),
@@ -129,14 +118,13 @@ def main() -> int:
                 "We evaluate microporous polymer membranes under realistic flue-gas conditions across three temperatures.",
                 "Our benchmark verifies reading order, table structure, and formula anchoring with full traceability."
             ]),
-            # Intentionally place RIGHT column first in raw stream
+            # Intentionally place RIGHT column before LEFT column in raw PDF stream
             _make_bt(330, 560, "F2", 11, ["2. Methodology"]),
             _make_bt(330, 535, "F1", 9.5, [
                 "RIGHT_COL_FIRST: Permeability is computed from steady-state flux across the active layer.",
                 "Measurements follow ASTM D1434 under 2 bar transmembrane pressure."
             ]),
             _make_bt(330, 480, "F1", 10, ["P_CO2 = D_CO2 * S_CO2   (1)"]),
-            # Place LEFT column second in raw stream
             _make_bt(55, 560, "F2", 11, ["1. Introduction"]),
             _make_bt(55, 535, "F1", 9.5, [
                 "LEFT_COL_FIRST: Carbon capture membranes demand simultaneous high permeability and selectivity.",
@@ -145,7 +133,6 @@ def main() -> int:
             _make_bt(295, 30, "F1", 8, ["1"]),
         ])
 
-        # Page 2: Repeating header + Table caption + aligned table + Figure caption
         p2 = "\n".join([
             _make_bt(50, 760, "F1", 8, ["Journal of Synthetic Science Vol. 12 (2026)"]),
             _make_bt(55, 700, "F2", 11, ["3. Results and Discussion"]),
@@ -159,7 +146,6 @@ def main() -> int:
             _make_bt(295, 30, "F1", 8, ["2"]),
         ])
 
-        # Page 3: Repeating header + References
         p3 = "\n".join([
             _make_bt(50, 760, "F1", 8, ["Journal of Synthetic Science Vol. 12 (2026)"]),
             _make_bt(55, 700, "F2", 11, ["References"]),
@@ -172,78 +158,61 @@ def main() -> int:
         build_synthetic_pdf(enc_pdf_path, [p1], encrypted=True)
 
         case_path.write_text(json.dumps({
-            "case_id": "self-test-reading-01",
-            "pdf_path": str(pdf_path),
+            "case_id": "self-test-reading-01-v3",
+            "pdf_path": "synthetic_paper.pdf",
             "output_contract": {
                 "required_fields": ["title", "sections", "tables", "equations", "references"]
             }
         }, indent=2), encoding="utf-8")
 
-        # 1. env_probe.py
-        run_cmd([sys.executable, str(SCRIPTS_DIR / "env_probe.py"), "--out", str(work_dir / "env.json")])
-        assert (work_dir / "env.json").is_file()
-
-        # 2. pdf_layout_parser.py on normal 3-page two-column PDF
+        # 1. Unified 1-command orchestrator (auto-discovers PDF from --input-dir & mirrors to --export-dir)
         run_cmd([
-            sys.executable, str(SCRIPTS_DIR / "pdf_layout_parser.py"),
-            "--pdf", str(pdf_path),
-            "--out-dir", str(work_dir / "parse"),
+            sys.executable, str(SCRIPTS_DIR / "parse_scientific_pdf.py"),
+            "--input-dir", str(in_dir),
+            "--out-dir", str(work_dir),
+            "--export-dir", str(out_dir),
+            "--no-ocr",
         ])
-        parsed = json.loads((work_dir / "parse" / "parsed_document.json").read_text(encoding="utf-8"))
-        assert parsed["status"] in ("success", "partial"), parsed["status"]
+
+        digest = (work_dir / "agent_digest.md").read_text(encoding="utf-8")
+        assert "self-test-reading-01-v3" in digest and "PIM-1-NH2" in digest, digest
+        assert (out_dir / "reading_order.md").is_file()
+        assert (out_dir / "parsed_document.json").is_file()
+        assert (out_dir / "tables.json").is_file()
+
+        parsed = json.loads((work_dir / "parsed_document.json").read_text(encoding="utf-8"))
+        tables_data = json.loads((work_dir / "tables.json").read_text(encoding="utf-8"))
+        assert parsed["status"] in ("success", "partial")
         assert len(parsed["pages"]) == 3
 
-        # Verify repeating headers & page numbers were separated out of body blocks
         hfs = parsed["document_structure"]["headers_footers"]
-        assert len(hfs) >= 6, f"Expected >=6 header/footer blocks separated, got {len(hfs)}"
+        assert len(hfs) >= 6
         body_text_all = "\n".join(b["text_normalized"] for b in parsed["blocks"])
-        assert "Journal of Synthetic Science" not in body_text_all, "Running header leaked into body!"
-
-        # Verify multi-column reading order restored LEFT_COL_FIRST before RIGHT_COL_FIRST
+        assert "Journal of Synthetic Science" not in body_text_all
         idx_left = body_text_all.find("LEFT_COL_FIRST")
         idx_right = body_text_all.find("RIGHT_COL_FIRST")
         assert 0 <= idx_left < idx_right, f"Column reading order failed: left={idx_left}, right={idx_right}"
 
-        # Verify academic structures detected
-        assert parsed["document_structure"]["title"] is not None
+        assert tables_data["table_count"] >= 1 and "PIM-1-NH2" in tables_data["tables"][0]["markdown"]
         assert len(parsed["document_structure"]["sections"]) >= 3
         assert len(parsed["document_structure"]["equations"]) >= 1
         assert len(parsed["document_structure"]["figures"]) >= 1
         assert len(parsed["document_structure"]["references"]) >= 2
 
-        # 3. table_reconstructor.py
+        # 2. Encrypted PDF honest refusal via unified orchestrator
         run_cmd([
-            sys.executable, str(SCRIPTS_DIR / "table_reconstructor.py"),
-            "--pdf", str(pdf_path),
-            "--parsed-doc", str(work_dir / "parse" / "parsed_document.json"),
-            "--out-dir", str(work_dir / "parse"),
-        ])
-        tables_data = json.loads((work_dir / "parse" / "tables.json").read_text(encoding="utf-8"))
-        assert tables_data["table_count"] >= 1, f"Expected >=1 table, got {tables_data}"
-        assert "PIM-1-NH2" in tables_data["tables"][0]["markdown"]
-
-        # 4. ocr_and_render.py (runs gracefully even if no render/OCR backend is installed)
-        run_cmd([
-            sys.executable, str(SCRIPTS_DIR / "ocr_and_render.py"),
-            "--pdf", str(pdf_path),
-            "--audit", str(work_dir / "parse" / "quality_audit.json"),
-            "--out-dir", str(work_dir / "parse"),
-            "--no-ocr",
-        ])
-        assert (work_dir / "parse" / "ocr_and_renders.json").is_file()
-
-        # 5. Encrypted PDF refusal test
-        run_cmd([
-            sys.executable, str(SCRIPTS_DIR / "pdf_layout_parser.py"),
+            sys.executable, str(SCRIPTS_DIR / "parse_scientific_pdf.py"),
             "--pdf", str(enc_pdf_path),
-            "--out-dir", str(work_dir / "enc_parse"),
+            "--out-dir", str(root / "work" / "enc_parse"),
+            "--no-ocr",
         ], expect_rc=2)
-        enc_parsed = json.loads((work_dir / "enc_parse" / "parsed_document.json").read_text(encoding="utf-8"))
+        enc_parsed = json.loads((root / "work" / "enc_parse" / "parsed_document.json").read_text(encoding="utf-8"))
         assert enc_parsed["status"] == "refused" and enc_parsed["error_code"] == "encrypted_pdf"
+        assert "refused" in (root / "work" / "enc_parse" / "agent_digest.md").read_text(encoding="utf-8")
 
-        # 6. Assemble result.json and run validate_contract.py
+        # 3. Assemble result.json and run validate_contract.py
         result_obj = {
-            "case_id": "self-test-reading-01",
+            "case_id": "self-test-reading-01-v3",
             "status": "success",
             "title": parsed["document_structure"]["title"],
             "sections": parsed["document_structure"]["sections"],
@@ -260,13 +229,13 @@ def main() -> int:
             sys.executable, str(SCRIPTS_DIR / "validate_contract.py"),
             "--result", str(out_dir / "result.json"),
             "--case", str(case_path),
-            "--parsed-doc", str(work_dir / "parse" / "parsed_document.json"),
-            "--out", str(work_dir / "validation.json"),
+            "--parsed-doc", str(work_dir / "parsed_document.json"),
+            "--out", str(root / "work" / "validation.json"),
         ])
-        val = json.loads((work_dir / "validation.json").read_text(encoding="utf-8"))
+        val = json.loads((root / "work" / "validation.json").read_text(encoding="utf-8"))
         assert val["passed"] is True and val["error_count"] == 0
 
-    print("ALL READING-01 SELF-TESTS PASSED!")
+    print("ALL READING-01 V3 SELF-TESTS PASSED!")
     return 0
 
 

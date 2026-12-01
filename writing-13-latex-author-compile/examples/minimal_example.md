@@ -4,8 +4,7 @@
 
 ```bash
 SKILL_DIR="/skills/weekly-skill"
-python3 "$SKILL_DIR/scripts/latex_build_and_audit.py" --mode probe --project-dir /input --out /app/work/tex/env_probe.json
-python3 "$SKILL_DIR/scripts/latex_build_and_audit.py" --mode lint --tex /app/work/tex/src/main.tex --out /app/work/tex/lint.json
-python3 "$SKILL_DIR/scripts/latex_build_and_audit.py" --mode build --tex /app/work/tex/src/main.tex --engine auto --preview-dir /app/output/previews --out /app/work/tex/build.json
-python3 "$SKILL_DIR/scripts/latex_build_and_audit.py" --mode validate --tex /app/output/main.tex --result /app/output/result.json --case /input/case.json --out /app/work/tex/val.json
+python3 "$SKILL_DIR/scripts/latex_toolkit.py" --mode inspect --input-dir /input --out /app/work/tex/inspect.json
+python3 "$SKILL_DIR/scripts/latex_toolkit.py" --mode build --tex /app/work/tex/src/paper.tex --engine auto --preview-dir /app/output/previews --out /app/work/tex/build_report.json
+python3 "$SKILL_DIR/scripts/latex_toolkit.py" --mode validate --tex /app/output/paper.tex --build-report /app/work/tex/build_report.json --result /app/output/result.json --case /input/case.json --out /app/work/tex/validation_report.json
 ```

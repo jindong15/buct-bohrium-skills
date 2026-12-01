@@ -1,10 +1,13 @@
-# Academic Language Polishing (`writing-02-academic-polishing`)
+# Writing 02 — Academic Language Polishing Skill (v2)
 
-Semantic-preserving academic polishing Skill with two-channel edit + audit verification for **Bohrium Playground · Product Arena Writing 02 (学术语言润色)**.
+Context-efficient, semantic-preserving academic polishing Skill for **BUCT Bohrium Campus Challenge · Period 1**.
 
-## Highlights
-- `scripts/polish_guard_and_diff.py`: Extracts protected numbers, citations, LaTeX references, and acronyms (`--mode inspect`), then deterministically guards against numeric/citation corruption, hedge strengthening, negation loss, and glossary drift (`--mode verify`).
-- Zero-dependency self-test: `python3 examples/self_test.py`
+## What Changed in v2
+- **Automatic sentence alignment & word-level diffing (`--mode auto-diff`)**: Eliminates the v1 bottleneck where agents had to duplicate the entire manuscript 3× into JSON; writes `/app/output/polished_manuscript.md` once and auto-generates `auto_changelog.json` + Markdown diff table `change_log.md`.
+- **Compact `inspect_digest.md`**: Highlights protected tokens, acronym issues, mixed US/UK spelling, inconsistent hyphenation (`photo-thermal` vs `photothermal`), and 11 academic Chinglish/translationese patterns in a compact digest.
+- **Bidirectional hedge & causality protection**: Blocks correlation-to-causation promotion (`associated with` -> `causes`), warns on silent downward weakening, and enforces 100% numeric, inline math (`$...$`), citation, cross-ref, and negation invariance.
 
-## License
-MIT License.
+## Verification
+```bash
+python3 examples/self_test.py
+```
