@@ -155,12 +155,15 @@ def _build_agent_digest(
     figs = ds.get("figures", [])
     fns = ds.get("footnotes", [])
     refs = ds.get("references", [])
+    numbered_refs = sum(1 for r in refs if (r.get("text") or "").lstrip().startswith("["))
+    ref_style = "numbered_[N]" if numbered_refs >= max(1, len(refs) // 2) else "author_year_or_mixed"
+    total_chars = sum(len(b.get("text_normalized") or b.get("text") or "") for b in parsed.get("blocks", []))
     lines.append(
         f"\n## Structured Elements\n"
-        f"- **Equations**: {len(eqs)} | **Figure captions**: {len(figs)} | **Footnotes**: {len(fns)} | **References**: {len(refs)}"
+        f"- **Equations**: {len(eqs)} | **Figure captions**: {len(figs)} | **Footnotes**: {len(fns)} | **References**: {len(refs)} (`{ref_style}`) | **Body chars**: {total_chars}"
     )
     if eqs:
-        for e in eqs[:6]:
+        for e in eqs[:10]:
             eq_txt = e.get("text_normalized") or e.get("text_verbatim") or e.get("text") or ""
             lines.append(f"  - Eq `[p.{e.get('page')} | {e.get('block_id')}]`: {eq_txt[:110]}")
     if figs:
@@ -169,6 +172,9 @@ def _build_agent_digest(
             lines.append(f"  - Fig `[p.{fg.get('page')} | {fg.get('block_id')}]`: {fg_txt[:130]}")
     if refs:
         lines.append(f"  - First ref `[p.{refs[0].get('page')}]`: {(refs[0].get('text') or '')[:140]}")
+        if len(refs) > 2:
+            mid = refs[len(refs) // 2]
+            lines.append(f"  - Mid ref `[p.{mid.get('page')}]`: {(mid.get('text') or '')[:140]}")
         if len(refs) > 1:
             lines.append(f"  - Last ref `[p.{refs[-1].get('page')}]`: {(refs[-1].get('text') or '')[:140]}")
 
@@ -186,7 +192,10 @@ def _build_agent_digest(
                 o = p["ocr"]
                 lines.append(f"  - Page {p['page']} OCR: status=`{o.get('status')}`, mean_conf=`{o.get('mean_confidence')}`, uncertain_tokens={len(o.get('uncertain_tokens') or [])}")
 
-    return "\n".join(lines) + "\n"
+    digest_text = "\n".join(lines) + "\n"
+    if len(digest_text.encode("utf-8")) > 3000:
+        digest_text = digest_text[:2850] + "\n\n...(truncated cleanly to <=3 KB; read `reading_order.md` or `tables.json` for full detail)\n"
+    return digest_text
 
 
 def run_unified_pipeline(

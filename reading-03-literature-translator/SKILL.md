@@ -34,7 +34,7 @@ A deterministic, glossary-enforced scientific translation pipeline built to solv
 
 ## Step-by-Step Workflow
 
-### Step 1 — Inspect Case & Segment Source Document (1–2 calls)
+### Step 1 — Inspect Digest & Segment Source Document (1 call)
 ```bash
 SKILL_DIR="/skills/weekly-skill"
 mkdir -p /app/work/trans /app/output
@@ -42,9 +42,9 @@ python3 "$SKILL_DIR/scripts/segment_and_glossary.py" \
   --input-dir /input \
   --out-dir /app/work/trans
 ```
-Inspect `/app/work/trans/segments.json` and `/app/work/trans/glossary_draft.json`:
-- Verify total paragraph count, detected language, any scanned/empty PDF warnings, and candidate acronyms/terms.
-- If `/input/` already supplies a glossary, merge it with highest priority (`source: "input_provided"`).
+Read `/app/work/trans/translation_digest.md` FIRST (~1.5–3 KB) instead of dumping giant raw JSON:
+- Verify total paragraph count, section map (`P0001..Pxxxx`), target language, `output_contract` fields, any scanned/encrypted warnings, and inherited `input_provided` glossary terms.
+- Read `/app/work/trans/segments.json` and `glossary_draft.json` only in structured batches.
 
 ### Step 2 — Finalize Locked Glossary (`/app/work/trans/glossary_locked.json`)
 Assign one unambiguous target translation for every recurring domain term and acronym (e.g., `"rylenecarboximide (RI)" -> "轮烯羧酰亚胺（RI）"`), specifying:

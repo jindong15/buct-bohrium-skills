@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-verify_translation_fidelity.py — Deterministic bilingual translation back-verifier
+verify_translation_fidelity.py (v2) — Deterministic bilingual translation back-verifier
 and Harbor output_contract auditor for Reading 03 (Literature Translation).
 
 Checks:
   1. 1-to-1 paragraph alignment (0 missing, 0 duplicate, 0 empty translations)
-  2. Quantitative & structural token invariance (numbers, citations [N], Fig./Table/Eq. IDs)
+  2. Quantitative & unit invariance (numbers, SI/chemistry units, citations [N], Fig./Table/Eq. IDs)
   3. Locked glossary consistency across every segment (flags inconsistent target terms)
-  4. Negation & hedge preservation check (catches dropped negations in EN<->ZH translation)
+  4. Bidirectional negation & hedge preservation check (EN <-> ZH)
   5. Harbor result.json contract check (case_id, output_contract keys, status, sources,
-     uncertainty, change_records)
+     uncertainty, change_records) + actionable fix_hints
 """
 
 from __future__ import annotations
@@ -22,12 +22,13 @@ from typing import Any, Dict, List, Optional, Set
 
 
 CORE_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:\.\d+)?(?![A-Za-z0-9_])")
+UNIT_TOKEN_RE = re.compile(r"(?<![A-Za-z])(?:nm|μm|mm|cm|mL|mg|kg|mM|μM|nM|eV|MPa|GPa|kHz|MHz|GHz|%)(?![A-Za-z])")
 BRACKET_CITE_RE = re.compile(r"\[\s*\d+(?:\s*[-–—,]\s*\d+)*\s*\]")
 EN_NEG_RE = re.compile(r"\b(?:not|never|no\s+significant|cannot|without|neither|nor|failed\s+to|unlikely|no\s+evidence)\b", re.IGNORECASE)
-ZH_NEG_RE = re.compile(r"(?:不|未|无|没|非|并未|不再|无法|未能|缺乏|显著差异不存在|不太可能|排除了)")
+ZH_NEG_RE = re.compile(r"(?:不|未|无|没|非|并未|不再|无法|未能|缺乏|不存在|不太可能|排除了)")
 EN_HEDGE_RE = re.compile(r"\b(?:may|might|could|suggest(?:s|ed)?|indicate(?:s|ed)?|potential(?:ly)?|likely|approximately|appear(?:s|ed)?)\b", re.IGNORECASE)
-ZH_HEDGE_RE = re.compile(r"(?:可能|或许|表明|提示|潜在|大约|约|似乎|倾向于|有望|在一定程度上)")
-OVERCLAIM_ZH_RE = re.compile(r"(?:绝对证明|完全证实|必然导致|百分之百)")
+OVERCLAIM_ZH_RE = re.compile(r"(?:绝对证明|完全证实|必然导致|百分之百|毫无疑问证明)")
+OVERCLAIM_EN_RE = re.compile(r"\b(?:conclusively\s+proves|100%\s+certain|undoubtedly\s+causes)\b", re.IGNORECASE)
 
 
 def _extract_contract_keys(case_data: Dict[str, Any]) -> Set[str]:
@@ -56,6 +57,10 @@ def _extract_contract_keys(case_data: Dict[str, Any]) -> Set[str]:
     return keys
 
 
+def _has_cjk(text: str) -> bool:
+    return bool(re.search(r"[\u4e00-\u9fff]", text))
+
+
 def verify_all(
     segments_path: Path,
     translation_path: Path,
@@ -65,6 +70,7 @@ def verify_all(
 ) -> Dict[str, Any]:
     errors: List[str] = []
     warnings: List[str] = []
+    fix_hints: List[Dict[str, str]] = []
 
     src_data = json.loads(segments_path.read_text(encoding="utf-8"))
     trn_data = json.loads(translation_path.read_text(encoding="utf-8"))
@@ -89,7 +95,9 @@ def verify_all(
 
     missing_pids = [pid for pid in src_by_id if pid not in trn_by_id]
     if missing_pids:
-        errors.append(f"Missing translations for {len(missing_pids)} source paragraph(s): {missing_pids[:10]}")
+        msg = f"Missing translations for {len(missing_pids)} source paragraph(s): {missing_pids[:10]}"
+        errors.append(msg)
+        fix_hints.append({"para_id": missing_pids[0], "action": f"Translate missing paragraphs: {missing_pids[:10]}"})
 
     checked_pairs = 0
     num_mismatches = 0
@@ -105,24 +113,34 @@ def verify_all(
         t_txt = str(t.get("translated_text") or "").strip()
         if not t_txt:
             errors.append(f"[{pid}] Empty translated_text")
+            fix_hints.append({"para_id": pid, "action": "Provide non-empty translated_text preserving source anchors."})
             continue
 
-        # 1. Numeric preservation check (every distinct numeric literal in source should appear in translation)
+        # 1. Numeric preservation check
         src_nums = set(CORE_NUM_RE.findall(s_txt))
         trn_nums = set(CORE_NUM_RE.findall(t_txt))
         dropped_nums = sorted(n for n in src_nums if n not in trn_nums)
         if dropped_nums:
             num_mismatches += 1
             errors.append(f"[{pid}] Dropped or altered number(s) in translation: {dropped_nums}")
+            fix_hints.append({"para_id": pid, "action": f"Restore exact source numbers: {dropped_nums}"})
 
-        # 2. Bracketed citation preservation check
+        # 2. SI/chemistry unit symbol preservation check
+        src_units = set(UNIT_TOKEN_RE.findall(s_txt))
+        trn_units = set(UNIT_TOKEN_RE.findall(t_txt))
+        dropped_units = sorted(u for u in src_units if u not in trn_units)
+        if dropped_units:
+            warnings.append(f"[{pid}] Scientific unit token(s) missing or converted: {dropped_units}; ensure original units retained.")
+
+        # 3. Bracketed citation preservation check
         src_cites = set(BRACKET_CITE_RE.findall(s_txt))
         trn_cites = set(BRACKET_CITE_RE.findall(t_txt))
         dropped_cites = sorted(c for c in src_cites if c not in trn_cites)
         if dropped_cites:
             errors.append(f"[{pid}] Dropped or altered citation marker(s): {dropped_cites}")
+            fix_hints.append({"para_id": pid, "action": f"Preserve bracketed citations verbatim: {dropped_cites}"})
 
-        # 3. Glossary consistency check
+        # 4. Glossary consistency check
         s_low = s_txt.lower()
         for ge in gloss_entries:
             st = str(ge.get("source_term") or "").strip()
@@ -131,19 +149,26 @@ def verify_all(
             if not st or not tt:
                 continue
             term_in_src = (st.lower() in s_low) or (acr and re.search(rf"\b{re.escape(acr)}\b", s_txt))
-            if term_in_src:
-                if (tt not in t_txt) and (not acr or acr not in t_txt):
-                    glossary_violations += 1
-                    errors.append(f"[{pid}] Glossary drift: source contains '{st}' ({acr or 'no acr'}), expected '{tt}' in translation")
+            if term_in_src and (tt not in t_txt) and (not acr or acr not in t_txt):
+                glossary_violations += 1
+                errors.append(f"[{pid}] Glossary drift: expected '{tt}' for '{st}' ({acr or 'no acr'})")
+                fix_hints.append({"para_id": pid, "action": f"Replace variant wording with locked term '{tt}'"})
 
-        # 4. Negation & hedge preservation check (EN -> ZH)
-        if EN_NEG_RE.search(s_txt) and not (ZH_NEG_RE.search(t_txt) or EN_NEG_RE.search(t_txt)):
-            negation_flags += 1
-            warnings.append(f"[{pid}] Source contains negation cue but no negation marker detected in translation; verify polarity.")
-        if EN_HEDGE_RE.search(s_txt) and OVERCLAIM_ZH_RE.search(t_txt):
-            errors.append(f"[{pid}] Hedge distortion: hedged source claim translated with absolute overclaim wording.")
+        # 5. Bidirectional negation & hedge preservation check
+        if _has_cjk(s_txt) and not _has_cjk(t_txt):
+            if ZH_NEG_RE.search(s_txt) and not EN_NEG_RE.search(t_txt):
+                negation_flags += 1
+                warnings.append(f"[{pid}] Chinese source contains negation cue without clear English negation marker; verify polarity.")
+            if OVERCLAIM_EN_RE.search(t_txt) and not OVERCLAIM_ZH_RE.search(s_txt):
+                errors.append(f"[{pid}] Hedge distortion: source translated with absolute English overclaim.")
+        else:
+            if EN_NEG_RE.search(s_txt) and not (ZH_NEG_RE.search(t_txt) or EN_NEG_RE.search(t_txt)):
+                negation_flags += 1
+                warnings.append(f"[{pid}] English source contains negation cue without Chinese negation marker; verify polarity.")
+            if EN_HEDGE_RE.search(s_txt) and OVERCLAIM_ZH_RE.search(t_txt):
+                errors.append(f"[{pid}] Hedge distortion: hedged English claim translated with absolute overclaim wording.")
 
-    # 5. Harbor result.json contract check
+    # 6. Harbor result.json contract check
     contract_keys: Set[str] = set()
     if result_path:
         if not result_path.is_file():
@@ -178,6 +203,7 @@ def verify_all(
         "warning_count": len(warnings),
         "errors": errors,
         "warnings": warnings,
+        "fix_hints": fix_hints[:20],
     }
 
 

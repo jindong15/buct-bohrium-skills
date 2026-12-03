@@ -36,6 +36,9 @@ def main() -> int:
         }), encoding="utf-8")
 
         run([sys.executable, str(SCRIPTS / "segment_and_glossary.py"), "--input-dir", str(in_dir), "--out-dir", str(work)])
+        assert (work / "translation_digest.md").is_file()
+        digest = (work / "translation_digest.md").read_text(encoding="utf-8")
+        assert "self-test-r03" in digest and len(digest.encode("utf-8")) <= 3000, digest
         gloss = {"entries": [{"source_term": "Photothermal conversion efficiency", "acronym": "PCE", "target_term": "光热转换效率"}]}
         (work / "glossary_locked.json").write_text(json.dumps(gloss, ensure_ascii=False), encoding="utf-8")
 
