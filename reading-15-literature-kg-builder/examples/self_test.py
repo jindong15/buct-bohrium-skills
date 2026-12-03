@@ -335,6 +335,26 @@ def main() -> int:
         val = json.loads((work_dir / "validation_report.json").read_text(encoding="utf-8"))
         assert val["passed"] is True and val["error_count"] == 0
 
+        # 9. Test unified v2 orchestrator (`kg_pipeline.py --phase prep` & `--phase finish`)
+        pipe_work = root / "pipe_work"
+        pipe_out = root / "pipe_out"
+        pipe_work.mkdir(); pipe_out.mkdir()
+        run_cmd([sys.executable, str(SCRIPTS_DIR / "kg_pipeline.py"), "--phase", "prep", "--input-dir", str(in_dir), "--out-dir", str(pipe_work)])
+        assert (pipe_work / "kg_digest.md").is_file()
+        assert len((pipe_work / "kg_digest.md").read_bytes()) <= 3000
+        (pipe_work / "candidate_kg.json").write_text(cand_path.read_text(encoding="utf-8"), encoding="utf-8")
+        (pipe_out / "result.json").write_text((out_dir / "result.json").read_text(encoding="utf-8"), encoding="utf-8")
+        run_cmd([
+            sys.executable, str(SCRIPTS_DIR / "kg_pipeline.py"), "--phase", "finish",
+            "--kg", str(pipe_work / "candidate_kg.json"),
+            "--corpus-index", str(pipe_work / "corpus_index.json"),
+            "--work-dir", str(pipe_work),
+            "--export-dir", str(pipe_out),
+            "--case", str(in_dir / "case.json"),
+            "--result", str(pipe_out / "result.json"),
+        ])
+        assert (pipe_out / "knowledge_graph.graphml").is_file()
+
     print("ALL READING-15 SELF-TESTS PASSED!")
     return 0
 
