@@ -265,6 +265,24 @@ def extract(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     power_missing_cues = sorted(set(m.group(0) for m in MISSING_POWER_CUE_RE.finditer(full_text)))
     ci_mentions = [m.group(0).strip() for m in CI_RE.finditer(full_text)]
 
+    # Automatic arithmetic cross-checks (N vs subgroup sum; fraction k/N vs %)
+    arithmetic_alerts: List[str] = []
+    for p in all_paras:
+        t = p["text"]
+        total_m = re.search(r"\bN\s*=\s*(\d+)\b", t)
+        sub_ns = [int(m.group(1)) for m in re.finditer(r"\bn\s*=\s*(\d+)\b", t)]
+        if total_m and len(sub_ns) >= 2:
+            tot_n = int(total_m.group(1))
+            ssum = sum(sub_ns)
+            if ssum < tot_n or ssum > tot_n:
+                arithmetic_alerts.append(f"{p['para_id']}: subgroup sum {sub_ns} = {ssum} != total N={tot_n}")
+        for m in re.finditer(r"\b(\d+)\s*/\s*(\d+)\s*\(\s*(\d+(?:\.\d+)?)\s*%\s*\)", t):
+            num, den, rep_pct = int(m.group(1)), int(m.group(2)), float(m.group(3))
+            if den > 0:
+                calc_pct = round(100.0 * num / den, 1)
+                if abs(calc_pct - rep_pct) >= 1.0:
+                    arithmetic_alerts.append(f"{p['para_id']}: fraction {num}/{den} = {calc_pct}% != reported {rep_pct}%")
+
     # Check common reporting completeness signals (advisory signals, NOT automatic errors)
     completeness = {
         "has_design_keywords": bool(design_cues),
@@ -282,12 +300,14 @@ def extract(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "paragraph_count": len(all_paras),
         "table_count": len(all_tables),
         "warnings": warnings,
+        "arithmetic_alerts": arithmetic_alerts,
         "paragraphs": all_paras,
         "tables": all_tables,
     }
     inv_payload = {
         "case_id": doc_payload["case_id"],
         "sample_sizes_found": sample_ns[:30],
+        "arithmetic_alerts": arithmetic_alerts,
         "design_cues": design_cues,
         "statistical_tests": stat_tests,
         "pvalues": pvals[:40],
@@ -306,7 +326,7 @@ def extract(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         f"- **Required `output_contract` fields**: `{doc_payload['output_contract_keys']}`",
         "\n## Extracted Statistical Inventory",
         f"- **Design cues**: {design_cues}",
-        f"- **Sample sizes (N=)**: {sample_ns[:15]}",
+        f"- **Sample sizes (N=)**: {sample_ns[:15]} | **Arithmetic alerts**: {arithmetic_alerts}",
         f"- **Statistical tests**: {stat_tests}",
         f"- **CI mentions**: {len(ci_mentions)} | **Power/missing-data mentions**: {power_missing_cues}",
         f"- **P-values ({len(pvals)})**: {[(pv['anchor'], pv['pvalue']) for pv in pvals[:10]]}",

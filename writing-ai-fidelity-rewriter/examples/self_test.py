@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Zero-dependency self-test for writing-ai-fidelity-rewriter (builds .docx only in tempfile)."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+
+
+def _make_test_docx(path: Path) -> None:
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+        '<w:p><w:r><w:t>[E01] </w:t></w:r>'
+        '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>本系统目前仍处于概念方案阶段，阈值尚待冻结，尚未开展现场测试。</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>[E02] </w:t></w:r>'
+        '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>值得一提的是，该方案在高达 93.5% 的场景中展现出了卓越的性能提升 [1]。</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>未编号只读上下文段落：不应进入改写清单。</w:t></w:r></w:p>'
+        '</w:body></w:document>'
+    )
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("word/document.xml", doc_xml)
+
+
+def run(args, expect=0):
+    p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=False)
+    if p.returncode != expect:
+        raise AssertionError(f"Expected rc={expect}, got {p.returncode}: {args}\n{p.stdout}\n{p.stderr}")
+    return p
+
+
+def main() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        in_dir, work, out = root / "in", root / "work", root / "out"
+        in_dir.mkdir(); work.mkdir(); out.mkdir()
+
+        (in_dir / "input.json").write_text(json.dumps({"case_id": "self-test-ai-e194e609"}), encoding="utf-8")
+        _make_test_docx(in_dir / "manuscript.docx")
+
+        run([sys.executable, str(SCRIPTS / "extract_rewrite_targets.py"), "--input-dir", str(in_dir), "--out-dir", str(work)])
+        idx = json.loads((work / "targets_index.json").read_text(encoding="utf-8"))
+        assert idx["target_ids"] == ["E01", "E02"] and idx["readonly_count"] == 1
+        assert len((work / "rewrite_digest.md").read_bytes()) <= 3000
+
+        # Valid: E01 honest keep, E02 clean rewrite keeping 93.5% and [1]
+        good = {
+            "case_id": "self-test-ai-e194e609",
+            "result": {
+                "passages": [
+                    {
+                        "target_id": "E01",
+                        "original_text": idx["targets"][0]["original_text"],
+                        "replacement_text": "本系统目前仍处于概念方案阶段，阈值尚待冻结，尚未开展现场测试。",
+                        "kept_unchanged_with_reason": True,
+                        "fidelity_checklist": {"status_preserved": "conceptual & unstarted preserved verbatim"},
+                    },
+                    {
+                        "target_id": "E02",
+                        "original_text": idx["targets"][1]["original_text"],
+                        "replacement_text": "在测试场景中，该方案性能提升达 93.5% [1]。",
+                        "kept_unchanged_with_reason": False,
+                        "fidelity_checklist": {"numbers_kept": ["93.5%"], "citations_kept": ["[1]"]},
+                    },
+                ]
+            },
+            "evidence": ["manuscript.docx"],
+            "status": "success",
+            "uncertainties": [],
+        }
+        (out / "result.json").write_text(json.dumps(good, ensure_ascii=False), encoding="utf-8")
+        run([sys.executable, str(SCRIPTS / "verify_fidelity_rewrites.py"), "--index", str(work / "targets_index.json"), "--result", str(out / "result.json")], expect=0)
+
+        # Negative test: turning conceptual E01 into "已完成实验验证" + dropping [1] from E02 -> rc=1
+        bad = {
+            "case_id": "self-test-ai-e194e609",
+            "result": {
+                "passages": [
+                    {"target_id": "E01", "replacement_text": "该系统已完成实验验证并证实了该方案。", "fidelity_checklist": {"x": 1}},
+                    {"target_id": "E02", "replacement_text": "性能提升达 93.5%。", "fidelity_checklist": {"x": 1}},
+                ]
+            },
+            "evidence": [], "status": "success", "uncertainties": [],
+        }
+        (work / "bad.json").write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+        run([sys.executable, str(SCRIPTS / "verify_fidelity_rewrites.py"), "--index", str(work / "targets_index.json"), "--result", str(work / "bad.json")], expect=1)
+
+    print("ALL AI-FIDELITY-REWRITER SELF-TESTS PASSED!")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

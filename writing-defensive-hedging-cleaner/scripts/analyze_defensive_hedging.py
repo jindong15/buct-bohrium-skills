@@ -47,13 +47,20 @@ STRAWMAN_RE = re.compile(
 )
 UNGROUNDED_SPECULATION_RE = re.compile(
     r"(?:other\s+unmeasured\s+(?:confounders?|factors?)|unknown\s+confounding|potential\s+hidden\s+biases?|"
-    r"cannot\s+rule\s+out\s+numerous\s+unknown|可能还存在(?:许多|其他)?未(?:测|知|报告)(?:混杂)?因素|仍不排除诸多未知偏倚)",
+    r"cannot\s+rule\s+out\s+(?:numerous|other)\s+unknown|it\s+cannot\s+be\s+ruled\s+out\s+that|"
+    r"可能还存在(?:许多|其他)?未(?:测|知|报告)(?:混杂)?因素|可能受到未测量因素的影响|仍不排除诸多未知偏倚)",
     re.IGNORECASE,
 )
 TIMID_STACK_RE = re.compile(
     r"(?:must\s+be\s+interpreted\s+with\s+extreme\s+caution|remains\s+entirely\s+uncertain\s+whether|"
     r"may\s+potentially\s+suggest\s+a\s+possible|extremely\s+preliminary\s+and\s+speculative|"
+    r"尽管本研究[^。]{0,40}但仍需(?:高度)?谨慎|尚不足以得出(?:任何)?确切结论|"
     r"尚完全不能确定是否|极度谨慎看待|或许有可能提示某种初步趋势|结果高度存疑)",
+    re.IGNORECASE,
+)
+NEUTRAL_FRAMING_RE = re.compile(
+    r"(?:remains\s+to\s+be\s+determined\s+whether|warrants?\s+(?:prospective|future)\s+(?:validation|study)|"
+    r"尚待后续(?:前瞻性)?研究进一步检验|未来可进一步验证|值得在更大样本中验证)",
     re.IGNORECASE,
 )
 
@@ -111,7 +118,7 @@ def _split_paragraphs(text: str) -> List[Dict[str, Any]]:
 
 def _collect_inputs(input_dir: Path) -> Dict[str, Any]:
     files = sorted(p for p in input_dir.rglob("*") if p.is_file())
-    case_path = next((p for p in files if p.name.lower() == "case.json"), None)
+    case_path = next((p for p in files if p.name.lower() in ("case.json", "input.json")), None)
     case_data = json.loads(case_path.read_text(encoding="utf-8", errors="replace")) if case_path else {}
 
     draft_text = ""
@@ -235,6 +242,7 @@ def analyze(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                 "preview": txt[:180],
             })
 
+    neutral_cues = sorted(set(m.group(0) for m in NEUTRAL_FRAMING_RE.finditer(draft_text)))
     analysis = {
         "case_id": case_id,
         "deliverable_mode": deliverable_mode,
@@ -244,6 +252,7 @@ def analyze(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "paragraphs": paras,
         "locked_sections": bundle["locked_texts"],
         "editing_instructions": bundle["instructions_text"],
+        "neutral_framing_do_not_over_edit": neutral_cues,
         "protected_invariants": {
             "numbers_in_records": protected_numbers,
             "pvalues_in_records": protected_pvals,
@@ -267,6 +276,7 @@ def analyze(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         f"- **Design limits**: {design_markers}",
         f"- **Negative/null results**: {negative_markers}",
         f"- **Reported limitations**: {limitation_markers}",
+        f"- **Neutral future/open framing (keep natural)**: {neutral_cues}",
         f"- **Key p-values**: {protected_pvals[:12]} | **Locked sections**: {len(bundle['locked_texts'])}",
         "\n## Paragraph Scan",
     ]

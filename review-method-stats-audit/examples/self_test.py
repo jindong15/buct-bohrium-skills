@@ -37,7 +37,7 @@ def main() -> int:
 
         run([sys.executable, str(SCRIPTS / "extract_method_stats.py"), "--input-dir", str(in_dir), "--out-dir", str(work)])
         digest = (work / "audit_digest.md").read_text(encoding="utf-8")
-        assert "self-test-9e7302fd" in digest and len(digest.encode("utf-8")) <= 3000
+        assert "self-test-9e7302fd" in digest and "Arithmetic alerts" in digest and len(digest.encode("utf-8")) <= 3000
 
         good = {
             "case_id": "self-test-9e7302fd",

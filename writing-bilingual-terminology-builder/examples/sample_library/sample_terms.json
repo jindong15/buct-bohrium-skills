@@ -1,0 +1,28 @@
+{
+  "note": "Offline demonstration sample only (not test answers).",
+  "domain": "Porous materials gas adsorption & membrane separation",
+  "terms": [
+    {
+      "id": "DEMO-T001",
+      "zh": "金属有机框架",
+      "en": "Metal-Organic Framework",
+      "aliases": ["MOF", "MOFs"],
+      "subfield": "porous_adsorbents",
+      "definition": "Crystalline hybrid porous networks formed by coordination between metal ions/clusters and organic linkers.",
+      "usage_boundary": "Use 'MOF' after first spell-out; do not equate broadly with amorphous porous polymers.",
+      "evidence_ids": ["DEMO-E001"],
+      "status": "collected"
+    },
+    {
+      "id": "DEMO-T002",
+      "zh": "比表面积",
+      "en": "specific surface area",
+      "aliases": ["SSA", "BET surface area"],
+      "subfield": "pore_characterization",
+      "definition": "Total surface area of a solid material per unit mass (commonly m^2/g) measured via gas physisorption.",
+      "usage_boundary": "Specify calculation model (e.g., BET vs Langmuir) and probe gas (e.g., N2 at 77 K).",
+      "evidence_ids": ["DEMO-E002"],
+      "status": "collected"
+    }
+  ]
+}

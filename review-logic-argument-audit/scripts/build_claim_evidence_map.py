@@ -238,6 +238,9 @@ def build_map(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     protected_sents = [s for s in all_sents if s["protection_flags"]]
 
     full_coverage = len(warnings) == 0 and len(paras) > 0
+    abstract_nums = sorted({m.group(0) for s in all_sents if "abstract" in s["section"].lower() or "摘要" in s["section"] for m in re.finditer(r"[-+]?\d+(?:\.\d+)?%?", s["text"])})
+    results_nums = sorted({m.group(0) for s in all_sents if any(w in s["section"].lower() for w in ("result", "conclusion", "discussion", "结果", "结论", "讨论")) for m in re.finditer(r"[-+]?\d+(?:\.\d+)?%?", s["text"])})
+    fig_tab_mentions = sorted({m.group(0).strip() for s in all_sents for m in re.finditer(r"\b(?:Fig(?:ure)?\.?|Table|Tab\.?|图|表)\s*[A-Za-z]?\d+", s["text"], re.I)})
     payload = {
         "case_id": case_data.get("case_id") or case_data.get("id") or "",
         "output_contract_keys": _extract_contract_keys(case_data),
@@ -245,6 +248,9 @@ def build_map(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "full_coverage_verified": full_coverage,
         "warnings": warnings,
         "section_counts": dict(sec_counts),
+        "abstract_numbers": abstract_nums[:20],
+        "results_numbers": results_nums[:20],
+        "figure_table_mentions": fig_tab_mentions[:20],
         "paragraph_count": len(paras),
         "sentence_count": len(all_sents),
         "paragraphs": paras,
@@ -255,6 +261,8 @@ def build_map(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         f"# Logic & Argumentation Map Digest (`case_id={payload['case_id']}`)",
         f"- **Files**: {source_files} | **Coverage**: `{'FULL' if full_coverage else 'PARTIAL'}` | **Paragraphs**: {len(paras)} | **Sentences**: {len(all_sents)}",
         f"- **Required `output_contract` fields**: `{payload['output_contract_keys']}`",
+        "- **6 Required Audit Facets**: `事实核验` · `引用支持` · `方法设计` · `统计报告` · `论证链` · `学术规范`",
+        f"- **Cross-Section Anchors**: Abstract nums={abstract_nums[:8]} vs Results nums={results_nums[:8]} | Fig/Tab={fig_tab_mentions[:8]}",
         "\n## Section Coverage",
     ]
     for sec, cnt in list(sec_counts.items())[:14]:

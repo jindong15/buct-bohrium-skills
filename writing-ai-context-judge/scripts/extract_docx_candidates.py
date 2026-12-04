@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""
+extract_docx_candidates.py — Extracts Word (.docx) paragraphs, yellow-highlighted
+candidate spans (<w:highlight w:val="yellow"/> or yellow <w:shd>), candidate IDs,
+and adjacent/section context for ai-53cb5f80.
+
+Pure Python 3.8+ stdlib. Writes:
+  - candidates_index.json
+  - judge_digest.md (<= 3 KB)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List
+
+
+CAND_ID_RE = re.compile(r"\b([CEP]\d{2}-\d+)\b")
+PROT_DEF_RE = re.compile(r"\b(?:defined\s+as|denotes?|inclusion\s+criteria|exclusion)\b|(?:定义为|指代|纳入标准|排除标准|边界|伦理|局限)", re.IGNORECASE)
+PROT_METHOD_RE = re.compile(r"\b(?:first|second|subsequently|followed\s+by|control\s+group)\b|(?:首先|其次|随后|对照组|步骤)", re.IGNORECASE)
+PROT_EVID_RE = re.compile(r"\b(?:observational|correlation|not\s+significant|however|limited\s+to)\b|(?:观察性|相关性|不显著|仅限于|然而|局限)", re.IGNORECASE)
+YELLOW_VALS = {"yellow", "ffff00", "fff000", "ffeb3b", "lightyellow"}
+
+
+def _is_yellow_run(r_el: ET.Element, ns: Dict[str, str]) -> bool:
+    rpr = r_el.find("./w:rPr", ns)
+    if rpr is None:
+        return False
+    hl = rpr.find("./w:highlight", ns)
+    if hl is not None:
+        val = str(hl.attrib.get(f"{{{ns['w']}}}val", "")).lower()
+        if val in YELLOW_VALS or "yellow" in val:
+            return True
+    shd = rpr.find("./w:shd", ns)
+    if shd is not None:
+        fill = str(shd.attrib.get(f"{{{ns['w']}}}fill", "")).lower()
+        if fill in YELLOW_VALS:
+            return True
+    return False
+
+
+def _parse_docx(docx_path: Path) -> List[Dict[str, Any]]:
+    paras: List[Dict[str, Any]] = []
+    with zipfile.ZipFile(docx_path, "r") as zf:
+        root = ET.fromstring(zf.read("word/document.xml"))
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    sec = "Document"
+    for p_idx, p_el in enumerate(root.findall(".//w:body/w:p", ns), 1):
+        parts: List[str] = []
+        highlights: List[str] = []
+        cur_hl: List[str] = []
+        for r_el in p_el.findall(".//w:r", ns):
+            t_txt = "".join(t.text for t in r_el.findall(".//w:t", ns) if t.text)
+            if not t_txt:
+                continue
+            parts.append(t_txt)
+            if _is_yellow_run(r_el, ns):
+                cur_hl.append(t_txt)
+            elif cur_hl:
+                highlights.append("".join(cur_hl).strip())
+                cur_hl = []
+        if cur_hl:
+            highlights.append("".join(cur_hl).strip())
+
+        full_txt = re.sub(r"\s+", " ", "".join(parts)).strip()
+        if not full_txt:
+            continue
+        ps = p_el.find("./w:pPr/w:pStyle", ns)
+        if ps is not None and ("Heading" in ps.attrib.get(f"{{{ns['w']}}}val", "") or "Title" in ps.attrib.get(f"{{{ns['w']}}}val", "")):
+            sec = full_txt[:80]
+        cand_ids = CAND_ID_RE.findall(full_txt)
+        paras.append({
+            "para_index": p_idx,
+            "para_id": f"P{p_idx:03d}",
+            "section": sec,
+            "text": full_txt,
+            "highlighted_spans": [h for h in highlights if h],
+            "inline_candidate_ids": cand_ids,
+        })
+    return paras
+
+
+def _protection_cues(text: str) -> List[str]:
+    cues: List[str] = []
+    if PROT_DEF_RE.search(text):
+        cues.append("definition_or_boundary")
+    if PROT_METHOD_RE.search(text):
+        cues.append("method_sequence_or_control")
+    if PROT_EVID_RE.search(text):
+        cues.append("evidence_limit_or_negation")
+    return cues
+
+
+def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = sorted(p for p in input_dir.rglob("*") if p.is_file())
+    case_path = next((p for p in files if p.name.lower() in ("input.json", "case.json")), None)
+    case_data = json.loads(case_path.read_text(encoding="utf-8", errors="replace")) if case_path else {}
+
+    all_paras: List[Dict[str, Any]] = []
+    docx_files = [p for p in files if p.suffix.lower() == ".docx"]
+    for dp in docx_files:
+        all_paras.extend(_parse_docx(dp))
+
+    # Candidate inventory from explicit JSON candidates list OR highlighted/tagged paragraphs
+    explicit_cands = case_data.get("candidates") or []
+    for p in files:
+        if p.suffix.lower() == ".json" and p != case_path:
+            try:
+                obj = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                if isinstance(obj, dict) and isinstance(obj.get("candidates"), list):
+                    explicit_cands.extend(obj["candidates"])
+                elif isinstance(obj, list) and obj and isinstance(obj[0], dict) and ("candidate_id" in obj[0] or "id" in obj[0]):
+                    explicit_cands.extend(obj)
+            except Exception:
+                pass
+
+    candidates: List[Dict[str, Any]] = []
+    seen_cids = set()
+
+    if explicit_cands:
+        for item in explicit_cands:
+            if not isinstance(item, dict):
+                continue
+            cid = str(item.get("candidate_id") or item.get("id") or "").strip()
+            if not cid or cid in seen_cids:
+                continue
+            seen_cids.add(cid)
+            snippet = str(item.get("text") or item.get("expression") or item.get("excerpt") or "")
+            # Match to DOCX paragraph for surrounding context
+            matched_idx = next((i for i, p in enumerate(all_paras) if cid in p["text"] or (snippet and snippet[:30] in p["text"])), None)
+            ctx_prev = all_paras[matched_idx - 1]["text"] if (matched_idx is not None and matched_idx > 0) else ""
+            ctx_cur = all_paras[matched_idx]["text"] if matched_idx is not None else snippet
+            ctx_next = all_paras[matched_idx + 1]["text"] if (matched_idx is not None and matched_idx + 1 < len(all_paras)) else ""
+            candidates.append({
+                "candidate_id": cid,
+                "section": all_paras[matched_idx]["section"] if matched_idx is not None else str(item.get("section") or ""),
+                "highlighted_span": snippet or (all_paras[matched_idx]["highlighted_spans"][0] if (matched_idx is not None and all_paras[matched_idx]["highlighted_spans"]) else ""),
+                "paragraph_text": ctx_cur,
+                "prev_paragraph": ctx_prev,
+                "next_paragraph": ctx_next,
+                "protection_cues": _protection_cues(ctx_cur),
+            })
+    else:
+        for i, p in enumerate(all_paras):
+            if not p["highlighted_spans"] and not p["inline_candidate_ids"]:
+                continue
+            cid = p["inline_candidate_ids"][0] if p["inline_candidate_ids"] else f"CAND-{len(candidates) + 1:02d}"
+            if cid in seen_cids:
+                cid = f"{cid}-{i + 1}"
+            seen_cids.add(cid)
+            candidates.append({
+                "candidate_id": cid,
+                "section": p["section"],
+                "highlighted_span": " | ".join(p["highlighted_spans"]) if p["highlighted_spans"] else p["text"][:140],
+                "paragraph_text": p["text"],
+                "prev_paragraph": all_paras[i - 1]["text"] if i > 0 else "",
+                "next_paragraph": all_paras[i + 1]["text"] if i + 1 < len(all_paras) else "",
+                "protection_cues": _protection_cues(p["text"]),
+            })
+
+    index_payload = {
+        "case_id": case_data.get("case_id") or case_data.get("id") or "",
+        "docx_files": [dp.name for dp in docx_files],
+        "total_paragraphs": len(all_paras),
+        "candidate_count": len(candidates),
+        "candidate_ids": [c["candidate_id"] for c in candidates],
+        "candidates": candidates,
+        "paragraphs": all_paras,
+    }
+    (out_dir / "candidates_index.json").write_text(json.dumps(index_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    # Compact <= 3 KB digest
+    lines = [
+        f"# AI Context Judgment Digest (`case_id={index_payload['case_id']}`)",
+        f"- **DOCX**: {index_payload['docx_files']} | **Paragraphs**: {len(all_paras)} | **Candidates**: {len(candidates)}",
+        f"- **Exact candidate IDs**: `{index_payload['candidate_ids']}`",
+        "- **Rule**: Output ONLY `应修改` or `应保留` per ID; DO NOT rewrite draft or invent extra IDs.",
+        "\n## Candidates Preview",
+    ]
+    for c in candidates[:15]:
+        lines.append(
+            f"- `{c['candidate_id']}` [{c['section']}] prot={c['protection_cues']} | hl=`{c['highlighted_span'][:90]}`"
+        )
+
+    digest = "\n".join(lines) + "\n"
+    if len(digest.encode("utf-8")) > 2900:
+        digest = digest[:2750] + "\n...(see `candidates_index.json`)\n"
+    (out_dir / "judge_digest.md").write_text(digest, encoding="utf-8")
+
+    return {
+        "case_id": index_payload["case_id"],
+        "candidate_count": len(candidates),
+        "candidate_ids": index_payload["candidate_ids"],
+        "digest_path": str(out_dir / "judge_digest.md"),
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Extract highlighted DOCX candidates & context.")
+    parser.add_argument("--input-dir", required=True)
+    parser.add_argument("--out-dir", required=True)
+    args = parser.parse_args()
+    print(json.dumps(extract_candidates(Path(args.input_dir), Path(args.out_dir)), ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

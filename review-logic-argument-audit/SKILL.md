@@ -45,7 +45,7 @@ python3 "$SKILL_DIR/scripts/build_claim_evidence_map.py" \
 Read `/app/work/logic/logic_digest.md` first (`<= 3 KB`), then inspect `claim_evidence_map.json` across ALL sections.
 
 ### Step 2 — Audit Cross-Section Logic & Write `/app/output/result.json`
-Cross-check: (a) Intro aims vs. Methods/Results deliverables; (b) Correlational/observational design vs. causal wording; (c) Table/data direction vs. Discussion/Abstract claims; (d) Citation claims vs. cited context; (e) Implicit assumptions/alternative explanations. Save `/app/output/result.json` (`case_id`, all `output_contract` fields, `findings[]`, `cross_section_checks[]`, `status`, `sources`, `uncertainty`, `change_records`) and `/app/output/logic_audit_report.md`.
+Cross-check ALL 6 review facets (`fact_verification`, `citation_support`, `method_design`, `statistical_reporting`, `argument_chain`, `academic_norms`): (a) Intro promises vs. Methods/Results deliverables; (b) Correlational/observational design vs. causal wording; (c) Abstract metrics & Table/Figure captions vs. Body Results; (d) Citation claims vs. cited context; (e) Implicit assumptions/alternative explanations. Explain severity calibration (`impact_on_main_claim`, `fixability`) per finding. Save `/app/output/result.json` (`case_id`, all `output_contract` fields, `findings[]`, `cross_section_checks[]`, `status`, `sources`, `uncertainty`, `change_records`) and `/app/output/logic_audit_report.md`.
 
 ### Step 3 — Deterministic Audit Gate (1 call)
 ```bash

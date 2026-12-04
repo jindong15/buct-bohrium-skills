@@ -1,0 +1,19 @@
+{
+  "note": "Offline demonstration sample evidence entries.",
+  "evidence": [
+    {
+      "evidence_id": "DEMO-E001",
+      "source_id": "demo_textbook_ch1",
+      "verbatim_quote": "Metal-organic frameworks (MOFs) are crystalline porous coordination networks.",
+      "locator": "Section 1.1",
+      "read_scope": "excerpt"
+    },
+    {
+      "evidence_id": "DEMO-E002",
+      "source_id": "demo_iupac_physisorption",
+      "verbatim_quote": "BET specific surface area derived from nitrogen adsorption isotherms at 77 K.",
+      "locator": "IUPAC 2015 Section 4",
+      "read_scope": "excerpt"
+    }
+  ]
+}

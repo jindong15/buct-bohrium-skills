@@ -1,0 +1,11 @@
+{
+  "note": "Offline demonstration sample pending entries.",
+  "pending": [
+    {
+      "id": "DEMO-P001",
+      "candidate_term": "hysteresis loop / 回滞环",
+      "status_reason": "access_failed",
+      "details": "Full isotherm classification appendix unavailable offline; verify Type H1-H4 boundary before promoting."
+    }
+  ]
+}
