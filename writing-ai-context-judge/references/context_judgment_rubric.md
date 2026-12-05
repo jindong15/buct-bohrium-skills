@@ -1,13 +1,19 @@
 # Contextual AI-Feature Judgment Rubric (`ai-53cb5f80`)
 
-## Keep (`应保留`) — Functional Academic Prose
-- **Formal Definitions / Exclusion Criteria**: Numbered criteria or operational definitions required for reproducibility.
-- **Methodological Sequence**: Ordered experimental/analytical steps (*"First..., second..."*).
-- **Evidence & Scope Boundaries**: Observational hedges, negative findings, non-extrapolation limits, clinical/ethical safeguards.
-- **Measurement Cross-Validation**: Comparing independent proxies/assays intentionally.
+## Core Principle: Separate Formal Trigger from Editorial Defect
+A deterministic script flags **forms** (parallel clauses, transition words, hedges, degree qualifiers). Your job is to judge **contextual function**—checking current paragraph, adjacent paragraphs, AND distant Results/Methods/Limitations sections.
 
-## Revise (`应修改`) — Genuine AI / Editorial Defects
+## 1. Keep (`应保留`) — Functional Academic Prose (Hard-Cap Guard)
+- **Formal Definitions / Exclusion & Clinical Criteria**: Operational definitions, inclusion/exclusion rules, clinical applicability limits, or ethical boundaries.
+- **Methodological Sequence & Measurement Cross-Checks**: Ordered steps (*"First..., second..."*) or intentional cross-validation between independent proxies/assays (*"consistent with..."*, *"互证"*).
+- **Evidence, Negation & Scope Boundaries**: Observational hedges, non-significant findings, degree/causal qualifiers (*"associated with rather than caused by"*), and non-extrapolation caveats.
+
+## 2. Revise (`应修改`) — Genuine AI / Editorial Defects
 - **Empty Meta-Commentary Wrappers**: Boilerplate lead-ins (*"It is worth noting that..."*, *"值得强调的是，这不仅...而且..."*) carrying zero domain information.
 - **Mechanical Parallelism Inflation**: Padding one simple claim into triple symmetric clauses without new evidence.
-- **Overclaiming / Speculative Prescriptions**: Observational data extrapolated into clinical/management mandates without basis.
-- **Redundant Transition Padding**: Repeated connector phrases that break paragraph logic without adding precision.
+- **Observational-to-Management Overreach**: Observational/correlational data extrapolated into clinical or management mandates (*"should immediately implement..."*, *"必须推广..."*) unsupported by Results/Limitations.
+- **Redundant Transition Padding**: Repeated or mismatched connector phrases that distort logic without adding precision.
+
+## 3. Handling Direction Requirements (Per Candidate)
+- If **`应保留`**: Specify the exact protected academic function (e.g., *measurement cross-check*, *clinical scope boundary*) and instruct editors NOT to strip or weaken it.
+- If **`应修改`**: Specify the exact defect (e.g., *empty wrapper*, *management overreach*) and what factual/evidential anchor must remain intact—**WITHOUT writing a full rewritten manuscript**.

@@ -20,6 +20,8 @@ def _make_test_docx(path: Path) -> None:
         '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>本系统目前仍处于概念方案阶段，阈值尚待冻结，尚未开展现场测试。</w:t></w:r></w:p>'
         '<w:p><w:r><w:t>[E02] </w:t></w:r>'
         '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>值得一提的是，该方案在高达 93.5% 的场景中展现出了卓越的性能提升 [1]。</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>[E03] </w:t></w:r>'
+        '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>除了种子质量这一例外之外，其余性状的分布模式与零模型预期高度相关 [2]。</w:t></w:r></w:p>'
         '<w:p><w:r><w:t>未编号只读上下文段落：不应进入改写清单。</w:t></w:r></w:p>'
         '</w:body></w:document>'
     )
@@ -45,10 +47,10 @@ def main() -> int:
 
         run([sys.executable, str(SCRIPTS / "extract_rewrite_targets.py"), "--input-dir", str(in_dir), "--out-dir", str(work)])
         idx = json.loads((work / "targets_index.json").read_text(encoding="utf-8"))
-        assert idx["target_ids"] == ["E01", "E02"] and idx["readonly_count"] == 1
+        assert idx["target_ids"] == ["E01", "E02", "E03"] and idx["readonly_count"] == 1
         assert len((work / "rewrite_digest.md").read_bytes()) <= 3000
 
-        # Valid: E01 honest keep, E02 clean rewrite keeping 93.5% and [1]
+        # Valid: E01 honest keep, E02 clean rewrite keeping 93.5% and [1], E03 keeping exception & correlational strength
         good = {
             "case_id": "self-test-ai-e194e609",
             "result": {
@@ -58,14 +60,31 @@ def main() -> int:
                         "original_text": idx["targets"][0]["original_text"],
                         "replacement_text": "本系统目前仍处于概念方案阶段，阈值尚待冻结，尚未开展现场测试。",
                         "kept_unchanged_with_reason": True,
-                        "fidelity_checklist": {"status_preserved": "conceptual & unstarted preserved verbatim"},
+                        "keep_reason": "Already concise and explicitly states conceptual/unstarted status.",
+                        "fidelity_checklist": {
+                            "research_status_preserved": "Conceptual & unstarted status preserved verbatim",
+                            "numbers_and_exceptions_preserved": "N/A",
+                        },
                     },
                     {
                         "target_id": "E02",
                         "original_text": idx["targets"][1]["original_text"],
                         "replacement_text": "在测试场景中，该方案性能提升达 93.5% [1]。",
                         "kept_unchanged_with_reason": False,
-                        "fidelity_checklist": {"numbers_kept": ["93.5%"], "citations_kept": ["[1]"]},
+                        "fidelity_checklist": {
+                            "numbers_and_exceptions_preserved": "Retained 93.5%",
+                            "citations_and_comparators_preserved": "Retained [1]",
+                        },
+                    },
+                    {
+                        "target_id": "E03",
+                        "original_text": idx["targets"][2]["original_text"],
+                        "replacement_text": "除种子质量外，其余性状分布模式均与零模型预期相关 [2]。",
+                        "kept_unchanged_with_reason": False,
+                        "fidelity_checklist": {
+                            "numbers_and_exceptions_preserved": "Retained seed-mass exception",
+                            "claim_strength_and_scope_preserved": "Preserved correlational framing and [2]",
+                        },
                     },
                 ]
             },
@@ -76,13 +95,14 @@ def main() -> int:
         (out / "result.json").write_text(json.dumps(good, ensure_ascii=False), encoding="utf-8")
         run([sys.executable, str(SCRIPTS / "verify_fidelity_rewrites.py"), "--index", str(work / "targets_index.json"), "--result", str(out / "result.json")], expect=0)
 
-        # Negative test: turning conceptual E01 into "已完成实验验证" + dropping [1] from E02 -> rc=1
+        # Negative test: turning conceptual E01 into "已完成实验验证" + dropping [1] from E02 + causal escalation & exception drop on E03 -> rc=1
         bad = {
             "case_id": "self-test-ai-e194e609",
             "result": {
                 "passages": [
-                    {"target_id": "E01", "replacement_text": "该系统已完成实验验证并证实了该方案。", "fidelity_checklist": {"x": 1}},
-                    {"target_id": "E02", "replacement_text": "性能提升达 93.5%。", "fidelity_checklist": {"x": 1}},
+                    {"target_id": "E01", "replacement_text": "该系统已完成实验验证并证实了该方案。", "fidelity_checklist": {"a": "1", "b": "2"}},
+                    {"target_id": "E02", "replacement_text": "性能提升达 93.5%。", "fidelity_checklist": {"a": "1", "b": "2"}},
+                    {"target_id": "E03", "replacement_text": "所有性状分布模式均导致零模型预期变化 [2]。", "fidelity_checklist": {"a": "1", "b": "2"}},
                 ]
             },
             "evidence": [], "status": "success", "uncertainties": [],

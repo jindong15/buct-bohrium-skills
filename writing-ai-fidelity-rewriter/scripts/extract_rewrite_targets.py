@@ -2,7 +2,8 @@
 """
 extract_rewrite_targets.py — Extracts numbered editing targets (E01-E09) and yellow
 highlighted runs from .docx / input.json, isolating read-only context and anchoring
-numbers, citations, and research-stage states for ai-e194e609.
+numbers, citations, comparators, exceptions, attribution cues, and research-stage
+states for ai-e194e609.
 
 Pure Python 3.8+ stdlib.
 """
@@ -22,7 +23,19 @@ TARGET_ID_RE = re.compile(r"\b(E\d{2})\b")
 NUM_RE = re.compile(r"(?<![A-Za-z0-9_])[-+]?\d+(?:\.\d+)?%?(?![A-Za-z0-9_])")
 CITE_RE = re.compile(r"\[\s*\d+(?:\s*[-–—,]\s*\d+)*\s*\]|\([A-Z][A-Za-z\-]+(?:\s+et\s+al\.?)?,?\s*\d{4}[a-z]?\)")
 PLANNED_RE = re.compile(
-    r"(?:拟开展|拟验证|概念方案|待冻结|尚未开展|暂未|构造示例|假定情形|计划|proposed|conceptual|to\s+be\s+frozen|unstarted|planned|constructed\s+example|illustrative)",
+    r"(?:拟开展|拟验证|概念方案|待冻结|尚未开展|暂未|构造示例|假定情形|计划|proposed|conceptual|to\s+be\s+frozen|unstarted|planned|constructed\s+example|illustrative|hypothetical)",
+    re.IGNORECASE,
+)
+EXCEPTION_RE = re.compile(
+    r"(?:除了|例外|不同于|除外|但|然而|except|exception|other\s+than|unlike|whereas|however|null\s+model|零模型)",
+    re.IGNORECASE,
+)
+COMPARATOR_RE = re.compile(
+    r"(?:高于|低于|大于|小于|优于|弱于|增加|减少|正相关|负相关|higher\s+than|lower\s+than|greater\s+than|less\s+than|positive|negative|increase[ds]?|decrease[ds]?)",
+    re.IGNORECASE,
+)
+ATTRIBUTION_RE = re.compile(
+    r"(?:自述|访谈|问卷|self-report(?:ed)?|interview|perceived|perception|transcript|observed|实测|互动序列)",
     re.IGNORECASE,
 )
 YELLOW_VALS = {"yellow", "ffff00", "fff000", "ffeb3b", "lightyellow"}
@@ -46,7 +59,7 @@ def _parse_docx(path: Path) -> List[Dict[str, Any]]:
     with zipfile.ZipFile(path, "r") as zf:
         root = ET.fromstring(zf.read("word/document.xml"))
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-    for idx, p_el in enumerate(root.findall(".//w:body/w:p", ns), 1):
+    for idx, p_el in enumerate(root.findall(".//w:body//w:p", ns), 1):
         parts, hl_runs, cur = [], [], []
         for r_el in p_el.findall(".//w:r", ns):
             t = "".join(x.text for x in r_el.findall(".//w:t", ns) if x.text)
@@ -73,11 +86,23 @@ def _parse_docx(path: Path) -> List[Dict[str, Any]]:
     return paras
 
 
+def _detect_lang(text: str) -> str:
+    zh = len(re.findall(r"[\u4e00-\u9fff]", text))
+    en = len(re.findall(r"[A-Za-z]", text))
+    return "zh" if zh >= en * 0.25 else "en"
+
+
 def extract_targets(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     files = sorted(p for p in input_dir.rglob("*") if p.is_file())
     case_path = next((p for p in files if p.name.lower() in ("input.json", "case.json")), None)
     case_data = json.loads(case_path.read_text(encoding="utf-8", errors="replace")) if case_path else {}
+
+    notes: List[str] = []
+    for key in ("editing_requirements", "requirements", "instruction", "task", "notes"):
+        val = case_data.get(key)
+        if val:
+            notes.append(f"{key}: {str(val)[:300]}")
 
     all_paras: List[Dict[str, Any]] = []
     docx_files = [p for p in files if p.suffix.lower() == ".docx"]
@@ -96,19 +121,25 @@ def extract_targets(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
             if tid in seen:
                 tid = f"{tid}_{i + 1}"
             seen.add(tid)
-            # Strip bare target prefix when counting protected numbers if helpful, keep exact numbers in body
             body_for_nums = TARGET_ID_RE.sub("", txt)
             nums = sorted(set(NUM_RE.findall(body_for_nums)))
             cites = sorted(set(CITE_RE.findall(txt)))
             planned_cues = sorted(set(m.group(0) for m in PLANNED_RE.finditer(txt)))
+            exception_cues = sorted(set(m.group(0) for m in EXCEPTION_RE.finditer(txt)))
+            comparator_cues = sorted(set(m.group(0) for m in COMPARATOR_RE.finditer(txt)))
+            attribution_cues = sorted(set(m.group(0) for m in ATTRIBUTION_RE.finditer(txt)))
             targets.append({
                 "target_id": tid,
+                "lang": _detect_lang(txt),
                 "para_index": p["para_index"],
                 "original_text": txt,
                 "highlighted_spans": p["highlighted_spans"],
                 "protected_numbers": nums,
                 "protected_citations": cites,
                 "research_status_cues": planned_cues,
+                "exception_cues": exception_cues,
+                "comparator_cues": comparator_cues,
+                "attribution_cues": attribution_cues,
                 "prev_readonly": all_paras[i - 1]["text"] if i > 0 else "",
                 "next_readonly": all_paras[i + 1]["text"] if i + 1 < len(all_paras) else "",
             })
@@ -117,6 +148,7 @@ def extract_targets(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
 
     payload = {
         "case_id": case_data.get("case_id") or case_data.get("id") or "",
+        "case_notes": notes,
         "docx_files": [dp.name for dp in docx_files],
         "target_ids": [t["target_id"] for t in targets],
         "targets": targets,
@@ -127,13 +159,15 @@ def extract_targets(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
 
     lines = [
         f"# Fidelity Rewrite Digest (`case_id={payload['case_id']}`)",
-        f"- **DOCX**: {payload['docx_files']} | **Targets**: `{payload['target_ids']}` | **Read-only out-of-scope paragraphs**: {len(readonly)}",
-        "- **Hard Rule**: Edit ONLY listed target IDs; NEVER turn `research_status_cues` (planned/conceptual/constructed) into completed findings!",
-        "\n## Target Passages",
+        f"- **DOCX**: {payload['docx_files']} | **Targets**: `{payload['target_ids']}` | **Read-only paragraphs**: {len(readonly)}",
+        "- **Hard Cap**: Edit ONLY listed target IDs; NEVER escalate `research_status_cues`, flip `comparator_cues`, drop `exception_cues`/`protected_numbers`/`protected_citations`, or merge `attribution_cues`.",
     ]
+    if notes:
+        lines.append("- **Case Notes**: " + " | ".join(notes)[:320])
+    lines.append("\n## Target Passages")
     for t in targets[:12]:
         lines.append(
-            f"- `{t['target_id']}` (status_cues={t['research_status_cues']}, nums={t['protected_numbers'][:6]}, cites={t['protected_citations']}): {t['original_text'][:115]}"
+            f"- `{t['target_id']}` [{t['lang']}] status={t['research_status_cues']} exc={t['exception_cues']} comp={t['comparator_cues']} attr={t['attribution_cues']} nums={t['protected_numbers'][:5]} cites={t['protected_citations']}: {t['original_text'][:95]}"
         )
 
     digest = "\n".join(lines) + "\n"

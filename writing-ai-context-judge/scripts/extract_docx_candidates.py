@@ -21,9 +21,10 @@ from typing import Any, Dict, List
 
 
 CAND_ID_RE = re.compile(r"\b([CEP]\d{2}-\d+)\b")
-PROT_DEF_RE = re.compile(r"\b(?:defined\s+as|denotes?|inclusion\s+criteria|exclusion)\b|(?:定义为|指代|纳入标准|排除标准|边界|伦理|局限)", re.IGNORECASE)
-PROT_METHOD_RE = re.compile(r"\b(?:first|second|subsequently|followed\s+by|control\s+group)\b|(?:首先|其次|随后|对照组|步骤)", re.IGNORECASE)
-PROT_EVID_RE = re.compile(r"\b(?:observational|correlation|not\s+significant|however|limited\s+to)\b|(?:观察性|相关性|不显著|仅限于|然而|局限)", re.IGNORECASE)
+PROT_DEF_RE = re.compile(r"\b(?:defined\s+as|denotes?|inclusion\s+criteria|exclusion|contraindicat)\b|(?:定义为|指代|纳入标准|排除标准|边界|伦理|局限|适用范围|禁忌)", re.IGNORECASE)
+PROT_METHOD_RE = re.compile(r"\b(?:first|second|subsequently|followed\s+by|control\s+group|cross-?check|corroborat|consistent\s+with)\b|(?:首先|其次|随后|对照组|步骤|互证|交叉验证|一致)", re.IGNORECASE)
+PROT_EVID_RE = re.compile(r"\b(?:observational|correlation|not\s+significant|however|limited\s+to|cannot\s+infer\s+causality)\b|(?:观察性|相关性|不显著|仅限于|然而|局限|不能推断因果)", re.IGNORECASE)
+DEFECT_CUE_RE = re.compile(r"\b(?:it\s+is\s+worth\s+noting|notably|moreover|should\s+be\s+adopted|must\s+implement)\b|(?:值得注意的是|值得强调的是|不仅[^，。]{1,20}而且|应当立即|必须推广|管理处方)", re.IGNORECASE)
 YELLOW_VALS = {"yellow", "ffff00", "fff000", "ffeb3b", "lightyellow"}
 
 
@@ -50,7 +51,7 @@ def _parse_docx(docx_path: Path) -> List[Dict[str, Any]]:
         root = ET.fromstring(zf.read("word/document.xml"))
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
     sec = "Document"
-    for p_idx, p_el in enumerate(root.findall(".//w:body/w:p", ns), 1):
+    for p_idx, p_el in enumerate(root.findall(".//w:body//w:p", ns), 1):
         parts: List[str] = []
         highlights: List[str] = []
         cur_hl: List[str] = []
@@ -90,9 +91,11 @@ def _protection_cues(text: str) -> List[str]:
     if PROT_DEF_RE.search(text):
         cues.append("definition_or_boundary")
     if PROT_METHOD_RE.search(text):
-        cues.append("method_sequence_or_control")
+        cues.append("method_or_crosscheck")
     if PROT_EVID_RE.search(text):
         cues.append("evidence_limit_or_negation")
+    if DEFECT_CUE_RE.search(text):
+        cues.append("possible_bloat_or_overreach_cue")
     return cues
 
 
