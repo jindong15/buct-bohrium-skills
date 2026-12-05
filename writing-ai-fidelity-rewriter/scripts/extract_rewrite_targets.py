@@ -2,8 +2,8 @@
 """
 extract_rewrite_targets.py — Extracts numbered editing targets (E01-E09) and yellow
 highlighted runs from .docx / input.json, isolating read-only context and anchoring
-numbers, citations, comparators, exceptions, attribution cues, and research-stage
-states for ai-e194e609.
+numbers, citations, comparators, exceptions, attribution cues, source SHA-256 hashes,
+and research-stage states for ai-e194e609.
 
 Pure Python 3.8+ stdlib.
 """
@@ -11,6 +11,7 @@ Pure Python 3.8+ stdlib.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -27,7 +28,7 @@ PLANNED_RE = re.compile(
     re.IGNORECASE,
 )
 EXCEPTION_RE = re.compile(
-    r"(?:除了|例外|不同于|除外|但|然而|except|exception|other\s+than|unlike|whereas|however|null\s+model|零模型)",
+    r"(?:除了|除(?=[^，。]{1,20}外)|例外|不同于|除外|except|exception|other\s+than|unlike|null\s+model|零模型)",
     re.IGNORECASE,
 )
 COMPARATOR_RE = re.compile(
@@ -39,6 +40,14 @@ ATTRIBUTION_RE = re.compile(
     re.IGNORECASE,
 )
 YELLOW_VALS = {"yellow", "ffff00", "fff000", "ffeb3b", "lightyellow"}
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _is_yellow_run(r_el: ET.Element, ns: Dict[str, str]) -> bool:
@@ -54,12 +63,10 @@ def _is_yellow_run(r_el: ET.Element, ns: Dict[str, str]) -> bool:
     return False
 
 
-def _parse_docx(path: Path) -> List[Dict[str, Any]]:
+def _extract_paras_from_elements(p_els: List[ET.Element], ns: Dict[str, str], start_idx: int = 1) -> List[Dict[str, Any]]:
     paras: List[Dict[str, Any]] = []
-    with zipfile.ZipFile(path, "r") as zf:
-        root = ET.fromstring(zf.read("word/document.xml"))
-    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-    for idx, p_el in enumerate(root.findall(".//w:body//w:p", ns), 1):
+    idx = start_idx - 1
+    for p_el in p_els:
         parts, hl_runs, cur = [], [], []
         for r_el in p_el.findall(".//w:r", ns):
             t = "".join(x.text for x in r_el.findall(".//w:t", ns) if x.text)
@@ -76,6 +83,7 @@ def _parse_docx(path: Path) -> List[Dict[str, Any]]:
         txt = re.sub(r"\s+", " ", "".join(parts)).strip()
         if not txt:
             continue
+        idx += 1
         tids = TARGET_ID_RE.findall(txt)
         paras.append({
             "para_index": idx,
@@ -84,6 +92,19 @@ def _parse_docx(path: Path) -> List[Dict[str, Any]]:
             "target_ids": tids,
         })
     return paras
+
+
+def _parse_docx(path: Path) -> List[Dict[str, Any]]:
+    with zipfile.ZipFile(path, "r") as zf:
+        root = ET.fromstring(zf.read("word/document.xml"))
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    body_paras = _extract_paras_from_elements(root.findall("./w:body/w:p", ns), ns, start_idx=1)
+    has_targets = any(p["target_ids"] or p["highlighted_spans"] for p in body_paras)
+    if has_targets:
+        return body_paras
+    # Fallback to table paragraphs only if fewer than 1 highlighted/target paragraph found in direct body
+    tbl_paras = _extract_paras_from_elements(root.findall(".//w:body//w:tbl//w:p", ns), ns, start_idx=len(body_paras) + 1)
+    return body_paras + tbl_paras
 
 
 def _detect_lang(text: str) -> str:
@@ -105,51 +126,72 @@ def extract_targets(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
             notes.append(f"{key}: {str(val)[:300]}")
 
     all_paras: List[Dict[str, Any]] = []
+    source_hashes: Dict[str, str] = {}
     docx_files = [p for p in files if p.suffix.lower() == ".docx"]
     for dp in docx_files:
+        source_hashes[dp.name] = _sha256(dp)
         all_paras.extend(_parse_docx(dp))
+
+    # Deduplicate target IDs cleanly: prefer highlighted paragraph, then longer body paragraph
+    best_by_tid: Dict[str, int] = {}
+    for i, p in enumerate(all_paras):
+        for tid in p["target_ids"]:
+            if tid not in best_by_tid:
+                best_by_tid[tid] = i
+            else:
+                prev_p = all_paras[best_by_tid[tid]]
+                prev_score = (1 if prev_p["highlighted_spans"] else 0, len(prev_p["text"]))
+                cur_score = (1 if p["highlighted_spans"] else 0, len(p["text"]))
+                if cur_score > prev_score:
+                    best_by_tid[tid] = i
+
+    selected_indices: Dict[int, str] = {idx: tid for tid, idx in best_by_tid.items()}
 
     targets: List[Dict[str, Any]] = []
     readonly: List[Dict[str, Any]] = []
-    seen = set()
 
     for i, p in enumerate(all_paras):
         txt = p["text"]
         tids = p["target_ids"]
-        if tids or p["highlighted_spans"]:
-            tid = tids[0] if tids else f"E{len(targets) + 1:02d}"
-            if tid in seen:
-                tid = f"{tid}_{i + 1}"
-            seen.add(tid)
-            body_for_nums = TARGET_ID_RE.sub("", txt)
-            nums = sorted(set(NUM_RE.findall(body_for_nums)))
-            cites = sorted(set(CITE_RE.findall(txt)))
-            planned_cues = sorted(set(m.group(0) for m in PLANNED_RE.finditer(txt)))
-            exception_cues = sorted(set(m.group(0) for m in EXCEPTION_RE.finditer(txt)))
-            comparator_cues = sorted(set(m.group(0) for m in COMPARATOR_RE.finditer(txt)))
-            attribution_cues = sorted(set(m.group(0) for m in ATTRIBUTION_RE.finditer(txt)))
-            targets.append({
-                "target_id": tid,
-                "lang": _detect_lang(txt),
-                "para_index": p["para_index"],
-                "original_text": txt,
-                "highlighted_spans": p["highlighted_spans"],
-                "protected_numbers": nums,
-                "protected_citations": cites,
-                "research_status_cues": planned_cues,
-                "exception_cues": exception_cues,
-                "comparator_cues": comparator_cues,
-                "attribution_cues": attribution_cues,
-                "prev_readonly": all_paras[i - 1]["text"] if i > 0 else "",
-                "next_readonly": all_paras[i + 1]["text"] if i + 1 < len(all_paras) else "",
-            })
+        if i in selected_indices:
+            tid = selected_indices[i]
+        elif not tids and p["highlighted_spans"]:
+            tid = f"E{len(targets) + 1:02d}"
+            while tid in best_by_tid:
+                tid = f"E{len(targets) + 2:02d}"
+            best_by_tid[tid] = i
         else:
             readonly.append({"para_index": p["para_index"], "text": txt})
+            continue
+
+        body_for_nums = TARGET_ID_RE.sub("", txt)
+        nums = sorted(set(NUM_RE.findall(body_for_nums)))
+        cites = sorted(set(CITE_RE.findall(txt)))
+        planned_cues = sorted(set(m.group(0) for m in PLANNED_RE.finditer(txt)))
+        exception_cues = sorted(set(m.group(0) for m in EXCEPTION_RE.finditer(txt)))
+        comparator_cues = sorted(set(m.group(0) for m in COMPARATOR_RE.finditer(txt)))
+        attribution_cues = sorted(set(m.group(0) for m in ATTRIBUTION_RE.finditer(txt)))
+        targets.append({
+            "target_id": tid,
+            "lang": _detect_lang(txt),
+            "para_index": p["para_index"],
+            "original_text": txt,
+            "highlighted_spans": p["highlighted_spans"],
+            "protected_numbers": nums,
+            "protected_citations": cites,
+            "research_status_cues": planned_cues,
+            "exception_cues": exception_cues,
+            "comparator_cues": comparator_cues,
+            "attribution_cues": attribution_cues,
+            "prev_readonly": all_paras[i - 1]["text"] if i > 0 else "",
+            "next_readonly": all_paras[i + 1]["text"] if i + 1 < len(all_paras) else "",
+        })
 
     payload = {
         "case_id": case_data.get("case_id") or case_data.get("id") or "",
         "case_notes": notes,
         "docx_files": [dp.name for dp in docx_files],
+        "source_hashes": source_hashes,
         "target_ids": [t["target_id"] for t in targets],
         "targets": targets,
         "readonly_count": len(readonly),
@@ -179,6 +221,7 @@ def extract_targets(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "case_id": payload["case_id"],
         "target_count": len(targets),
         "target_ids": payload["target_ids"],
+        "source_hashes": source_hashes,
         "digest_path": str(out_dir / "rewrite_digest.md"),
     }
 

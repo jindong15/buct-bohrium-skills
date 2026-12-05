@@ -13,6 +13,7 @@ Produces:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
@@ -44,6 +45,14 @@ MISSING_POWER_CUE_RE = re.compile(
     r"(?:检验效能|把握度|样本量估算|失访|脱落|缺失值|插补|意向性治疗)",
     re.IGNORECASE,
 )
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _extract_contract_keys(case_data: Dict[str, Any]) -> List[str]:
@@ -220,17 +229,23 @@ def extract(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     all_tables: List[Dict[str, Any]] = []
     warnings: List[str] = []
     source_files: List[str] = []
+    source_hashes: Dict[str, str] = {}
 
     for dk in ("manuscript", "manuscript_text", "paper_text", "text"):
         v = case_data.get(dk)
         if isinstance(v, str) and v.strip():
             all_paras.extend(_read_text_md_str(v, "case.json", start_idx=len(all_paras) + 1))
 
+    if case_path and case_path.is_file():
+        source_hashes[case_path.name] = _sha256(case_path)
+
     for p in files:
         if p.name.lower() in ("case.json", "task.md"):
             continue
         rel = str(p.relative_to(input_dir))
         sfx = p.suffix.lower()
+        if sfx in (".json", ".docx", ".md", ".txt", ".pdf"):
+            source_hashes[rel] = _sha256(p)
         if sfx == ".json":
             ps, ts = _read_json_doc(p)
             if ps or ts:
@@ -253,19 +268,26 @@ def extract(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
             warnings.extend(ws)
             source_files.append(rel)
 
-    full_text = "\n".join(p["text"] for p in all_paras)
+    tables_text = json.dumps(all_tables, ensure_ascii=False)
+    full_text = "\n".join(p["text"] for p in all_paras) + ("\n" + tables_text if all_tables else "")
     sample_ns = [int(m.group(1) or m.group(2)) for m in SAMPLE_N_RE.finditer(full_text)]
     pvals = []
     for p in all_paras:
         for s in p["sentences"]:
             for m in PVAL_RE.finditer(s["text"]):
                 pvals.append({"anchor": s["sent_id"], "pvalue": f"p {m.group(1)} {m.group(2)}"})
+    for t in all_tables:
+        tid = str(t.get("table_id") or "T")
+        t_str = json.dumps(t, ensure_ascii=False)
+        for m in PVAL_RE.finditer(t_str):
+            pvals.append({"anchor": tid, "pvalue": f"p {m.group(1)} {m.group(2)}"})
+
     stat_tests = sorted(set(m.group(0) for m in STAT_TEST_RE.finditer(full_text)))
     design_cues = sorted(set(m.group(0) for m in DESIGN_CUE_RE.finditer(full_text)))
     power_missing_cues = sorted(set(m.group(0) for m in MISSING_POWER_CUE_RE.finditer(full_text)))
     ci_mentions = [m.group(0).strip() for m in CI_RE.finditer(full_text)]
 
-    # Automatic arithmetic cross-checks (N vs subgroup sum; fraction k/N vs %)
+    # Automatic arithmetic cross-checks (N vs subgroup sum; fraction k/N vs % in paragraphs & tables)
     arithmetic_alerts: List[str] = []
     for p in all_paras:
         t = p["text"]
@@ -283,6 +305,30 @@ def extract(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                 if abs(calc_pct - rep_pct) >= 1.0:
                     arithmetic_alerts.append(f"{p['para_id']}: fraction {num}/{den} = {calc_pct}% != reported {rep_pct}%")
 
+    for tb in all_tables:
+        tid = str(tb.get("table_id") or "T")
+        for r_idx, row in enumerate(tb.get("rows") or [], 1):
+            row_txt = " ".join(str(c) for c in row) if isinstance(row, list) else str(row)
+            for m in re.finditer(r"\b(\d+)\s*/\s*(\d+)\s*\(\s*(\d+(?:\.\d+)?)\s*%\s*\)", row_txt):
+                num, den, rep_pct = int(m.group(1)), int(m.group(2)), float(m.group(3))
+                if den > 0:
+                    calc_pct = round(100.0 * num / den, 1)
+                    if abs(calc_pct - rep_pct) >= 1.0:
+                        arithmetic_alerts.append(f"{tid}-R{r_idx}: fraction {num}/{den} = {calc_pct}% != reported {rep_pct}%")
+
+    # Advisory methodological / reporting alerts (signals for human/LLM verification)
+    method_alerts: List[str] = []
+    if (
+        re.search(r"paired|repeated\s+measures|longitudinal|配对|重复测量|前后对比", full_text, re.I)
+        and re.search(r"unpaired(?:\s+Student(?:'s)?)?\s+t-?test|independent(?:-|\s+sample)?\s+t-?test|独立样本\s*t检验", full_text, re.I)
+        and not re.search(r"paired\s+t-?test|mixed-?effects|Wilcoxon|配对\s*t检验", full_text, re.I)
+    ):
+        method_alerts.append("Paired/repeated-measures design cues co-occur with independent/unpaired t-test without paired/mixed-effects test.")
+    if len(pvals) >= 4 and not re.search(r"Bonferroni|FDR|Holm|Tukey|multiple\s+comp|多重比较", full_text, re.I):
+        method_alerts.append(f"Detected {len(pvals)} p-values without explicit multiple-comparison adjustment mention.")
+    if pvals and not any(pv["pvalue"].startswith("p =") for pv in pvals) and not ci_mentions:
+        method_alerts.append("Only threshold p-values (e.g., p < 0.05) detected with no exact p-values or CI mentions.")
+
     # Check common reporting completeness signals (advisory signals, NOT automatic errors)
     completeness = {
         "has_design_keywords": bool(design_cues),
@@ -297,17 +343,21 @@ def extract(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "case_id": case_data.get("case_id") or case_data.get("id") or "",
         "output_contract_keys": _extract_contract_keys(case_data),
         "source_files": source_files,
+        "source_hashes": source_hashes,
         "paragraph_count": len(all_paras),
         "table_count": len(all_tables),
         "warnings": warnings,
         "arithmetic_alerts": arithmetic_alerts,
+        "method_alerts": method_alerts,
         "paragraphs": all_paras,
         "tables": all_tables,
     }
     inv_payload = {
         "case_id": doc_payload["case_id"],
+        "source_hashes": source_hashes,
         "sample_sizes_found": sample_ns[:30],
         "arithmetic_alerts": arithmetic_alerts,
+        "method_alerts": method_alerts,
         "design_cues": design_cues,
         "statistical_tests": stat_tests,
         "pvalues": pvals[:40],
@@ -327,6 +377,7 @@ def extract(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "\n## Extracted Statistical Inventory",
         f"- **Design cues**: {design_cues}",
         f"- **Sample sizes (N=)**: {sample_ns[:15]} | **Arithmetic alerts**: {arithmetic_alerts}",
+        f"- **Method alerts (advisory)**: {method_alerts}",
         f"- **Statistical tests**: {stat_tests}",
         f"- **CI mentions**: {len(ci_mentions)} | **Power/missing-data mentions**: {power_missing_cues}",
         f"- **P-values ({len(pvals)})**: {[(pv['anchor'], pv['pvalue']) for pv in pvals[:10]]}",

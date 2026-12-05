@@ -34,27 +34,41 @@ def main() -> int:
             "# Results\n\nNo power calculation justification was reported in the protocol.",
             encoding="utf-8",
         )
+        (in_dir / "tables.json").write_text(json.dumps({
+            "tables": [{"table_id": "T01", "rows": [["Group", "Events"], ["Treatment", "12/45 (40.0%)"]]}]
+        }), encoding="utf-8")
 
         run([sys.executable, str(SCRIPTS / "extract_method_stats.py"), "--input-dir", str(in_dir), "--out-dir", str(work)])
         digest = (work / "audit_digest.md").read_text(encoding="utf-8")
+        inv = json.loads((work / "stats_inventory.json").read_text(encoding="utf-8"))
         assert "self-test-9e7302fd" in digest and "Arithmetic alerts" in digest and len(digest.encode("utf-8")) <= 3000
+        assert any("T01-R2" in a for a in inv["arithmetic_alerts"]), f"Missing table alert: {inv['arithmetic_alerts']}"
+        assert inv["method_alerts"], "Expected advisory method_alerts for paired + unpaired t-test"
+        assert "paper.md" in (inv.get("source_hashes") or {})
 
         good = {
             "case_id": "self-test-9e7302fd",
+            "facet_summary": {
+                "study_design": {"status": "no_defect_verified", "notes": "Pre-post observational comparison verified"},
+                "variable_definitions": {"status": "no_defect_verified", "notes": "Group definitions consistent"},
+                "statistical_methods": {"status": "defects_found", "notes": "Unpaired t-test on paired measurements (M2)"},
+                "sample_size_power": {"status": "defects_found", "notes": "N sum mismatch (M1) and missing power (M3)"},
+                "results_reporting": {"status": "defects_found", "notes": "Table T01 percentage error (M4)"},
+            },
             "findings": [
                 {
                     "issue_id": "M1",
-                    "location": "P02-S01",
+                    "location": "P002-S01",
                     "verbatim_quote": "We enrolled N = 100 patients divided into treatment (n = 45) and control (n = 50).",
                     "facet": "sample_size_power",
                     "category": "factual_error",
                     "severity": "critical",
                     "rationale": "Subgroup counts (45 + 50 = 95) do not sum to N = 100 without explaining 5 excluded/lost subjects.",
-                    "actionable_fix": "Account for the missing 5 patients in a participant flow sentence or correct N in P02-S01.",
+                    "actionable_fix": "Account for the missing 5 patients in a participant flow sentence or correct N in P002-S01.",
                 },
                 {
                     "issue_id": "M2",
-                    "location": "P02-S02",
+                    "location": "P002-S02",
                     "verbatim_quote": "Baseline and 4-week paired measurements were compared using an unpaired Student's t-test (p < 0.05).",
                     "facet": "statistical_methods",
                     "category": "factual_error",
@@ -64,24 +78,36 @@ def main() -> int:
                 },
                 {
                     "issue_id": "M3",
-                    "location": "P04-S01",
+                    "location": "P004-S01",
                     "verbatim_quote": "No power calculation justification was reported in the protocol.",
                     "facet": "sample_size_power",
                     "category": "insufficient_evidence",
                     "severity": "minor",
                     "rationale": "Sample size power justification was omitted rather than miscalculated.",
-                    "actionable_fix": "State assumed effect size, alpha, and power for N = 100 in Methods P02.",
+                    "actionable_fix": "State assumed effect size, alpha, and power for N = 100 in Methods P002.",
+                },
+                {
+                    "issue_id": "M4",
+                    "location": "T01",
+                    "verbatim_quote": "12/45 (40.0%)",
+                    "facet": "results_reporting",
+                    "category": "factual_error",
+                    "severity": "major",
+                    "rationale": "12/45 equals 26.7%, contradicting the reported 40.0% in Table T01.",
+                    "actionable_fix": "Verify numerator/denominator in Table T01 row 2 and update percentage to 26.7% if 12/45 is exact.",
                 },
             ],
             "status": "success",
-            "sources": [{"file": "paper.md"}],
+            "sources": [{"file": "paper.md", "sha256": inv["source_hashes"]["paper.md"]}],
             "uncertainty": [],
+            "needs_human_review": [],
             "change_records": [],
         }
         (out / "result.json").write_text(json.dumps(good, ensure_ascii=False), encoding="utf-8")
-        run([sys.executable, str(SCRIPTS / "verify_audit_report.py"),
-             "--doc", str(work / "anchored_document.json"), "--result", str(out / "result.json"),
-             "--case", str(in_dir / "case.json")], expect=0)
+        rep = json.loads(run([sys.executable, str(SCRIPTS / "verify_audit_report.py"),
+                              "--doc", str(work / "anchored_document.json"), "--result", str(out / "result.json"),
+                              "--case", str(in_dir / "case.json")], expect=0).stdout)
+        assert rep["warning_count"] == 0, f"Unexpected warnings: {rep['warnings']}"
 
         # Negative test: fabricated quote must fail rc=1
         bad = dict(good)

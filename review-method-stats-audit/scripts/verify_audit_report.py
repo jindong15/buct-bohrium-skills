@@ -129,6 +129,11 @@ def verify_report(
     if len(findings) >= 3 and len(set(severities_seen)) == 1:
         warnings.append(f"All {len(findings)} findings share identical severity '{severities_seen[0]}'; verify severity calibration.")
 
+    if not res.get("facet_summary"):
+        warnings.append("Missing 'facet_summary' covering all 5 facets (study_design, variable_definitions, statistical_methods, sample_size_power, results_reporting).")
+    if doc.get("warnings") and not res.get("needs_human_review"):
+        warnings.append("Ingestion emitted document warnings while 'needs_human_review' is empty; verify whether illegible/partial sections should be flagged.")
+
     return {
         "passed": len(errors) == 0,
         "findings_checked": len(findings),

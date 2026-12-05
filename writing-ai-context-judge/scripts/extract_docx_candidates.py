@@ -12,6 +12,7 @@ Pure Python 3.8+ stdlib. Writes:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -26,6 +27,20 @@ PROT_METHOD_RE = re.compile(r"\b(?:first|second|subsequently|followed\s+by|contr
 PROT_EVID_RE = re.compile(r"\b(?:observational|correlation|not\s+significant|however|limited\s+to|cannot\s+infer\s+causality)\b|(?:观察性|相关性|不显著|仅限于|然而|局限|不能推断因果)", re.IGNORECASE)
 DEFECT_CUE_RE = re.compile(r"\b(?:it\s+is\s+worth\s+noting|notably|moreover|should\s+be\s+adopted|must\s+implement)\b|(?:值得注意的是|值得强调的是|不仅[^，。]{1,20}而且|应当立即|必须推广|管理处方)", re.IGNORECASE)
 YELLOW_VALS = {"yellow", "ffff00", "fff000", "ffeb3b", "lightyellow"}
+
+
+DISTANT_SEC_RE = re.compile(
+    r"(?:method|result|limitation|discussion|ethic|theory|proposition|方法|结果|讨论|局限|伦理|理论|命题)",
+    re.IGNORECASE,
+)
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _is_yellow_run(r_el: ET.Element, ns: Dict[str, str]) -> bool:
@@ -106,8 +121,10 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     case_data = json.loads(case_path.read_text(encoding="utf-8", errors="replace")) if case_path else {}
 
     all_paras: List[Dict[str, Any]] = []
+    source_hashes: Dict[str, str] = {}
     docx_files = [p for p in files if p.suffix.lower() == ".docx"]
     for dp in docx_files:
+        source_hashes[dp.name] = _sha256(dp)
         all_paras.extend(_parse_docx(dp))
 
     # Candidate inventory from explicit JSON candidates list OR highlighted/tagged paragraphs
@@ -135,8 +152,9 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                 continue
             seen_cids.add(cid)
             snippet = str(item.get("text") or item.get("expression") or item.get("excerpt") or "")
-            # Match to DOCX paragraph for surrounding context
-            matched_idx = next((i for i, p in enumerate(all_paras) if cid in p["text"] or (snippet and snippet[:30] in p["text"])), None)
+            # Prefer highlighted paragraph match over unhighlighted summary/table mentions
+            matches = [i for i, p in enumerate(all_paras) if cid in p["text"] or (snippet and snippet[:30] in p["text"])]
+            matched_idx = max(matches, key=lambda idx_p: (1 if all_paras[idx_p]["highlighted_spans"] else 0, len(all_paras[idx_p]["text"])), default=None)
             ctx_prev = all_paras[matched_idx - 1]["text"] if (matched_idx is not None and matched_idx > 0) else ""
             ctx_cur = all_paras[matched_idx]["text"] if matched_idx is not None else snippet
             ctx_next = all_paras[matched_idx + 1]["text"] if (matched_idx is not None and matched_idx + 1 < len(all_paras)) else ""
@@ -150,12 +168,27 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                 "protection_cues": _protection_cues(ctx_cur),
             })
     else:
+        # Deduplicate inline candidate IDs cleanly: prefer paragraphs with highlighted_spans
+        best_by_cid: Dict[str, int] = {}
         for i, p in enumerate(all_paras):
-            if not p["highlighted_spans"] and not p["inline_candidate_ids"]:
+            for cid in p["inline_candidate_ids"]:
+                if cid not in best_by_cid:
+                    best_by_cid[cid] = i
+                else:
+                    prev_p = all_paras[best_by_cid[cid]]
+                    if (1 if p["highlighted_spans"] else 0, len(p["text"])) > (1 if prev_p["highlighted_spans"] else 0, len(prev_p["text"])):
+                        best_by_cid[cid] = i
+        chosen_by_idx: Dict[int, str] = {idx_p: cid for cid, idx_p in best_by_cid.items()}
+
+        for i, p in enumerate(all_paras):
+            if i in chosen_by_idx:
+                cid = chosen_by_idx[i]
+            elif not p["inline_candidate_ids"] and p["highlighted_spans"]:
+                cid = f"CAND-{len(candidates) + 1:02d}"
+                while cid in seen_cids:
+                    cid = f"CAND-{len(candidates) + 2:02d}"
+            else:
                 continue
-            cid = p["inline_candidate_ids"][0] if p["inline_candidate_ids"] else f"CAND-{len(candidates) + 1:02d}"
-            if cid in seen_cids:
-                cid = f"{cid}-{i + 1}"
             seen_cids.add(cid)
             candidates.append({
                 "candidate_id": cid,
@@ -167,13 +200,27 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                 "protection_cues": _protection_cues(p["text"]),
             })
 
+    # Extract up to 12 distant context anchors across Methods/Results/Limitations/Ethics/Theory sections
+    distant_anchors: List[Dict[str, str]] = []
+    for p in all_paras:
+        if DISTANT_SEC_RE.search(p["section"]) or DISTANT_SEC_RE.search(p["text"][:40]):
+            distant_anchors.append({
+                "para_id": p["para_id"],
+                "section": p["section"],
+                "excerpt": p["text"][:180],
+            })
+            if len(distant_anchors) >= 12:
+                break
+
     index_payload = {
         "case_id": case_data.get("case_id") or case_data.get("id") or "",
         "docx_files": [dp.name for dp in docx_files],
+        "source_hashes": source_hashes,
         "total_paragraphs": len(all_paras),
         "candidate_count": len(candidates),
         "candidate_ids": [c["candidate_id"] for c in candidates],
         "candidates": candidates,
+        "distant_context_anchors": distant_anchors,
         "paragraphs": all_paras,
     }
     (out_dir / "candidates_index.json").write_text(json.dumps(index_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -188,8 +235,12 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     ]
     for c in candidates[:15]:
         lines.append(
-            f"- `{c['candidate_id']}` [{c['section']}] prot={c['protection_cues']} | hl=`{c['highlighted_span'][:90]}`"
+            f"- `{c['candidate_id']}` [{c['section']}] prot={c['protection_cues']} | hl=`{c['highlighted_span'][:80]}`"
         )
+    if distant_anchors:
+        lines.append("\n## Distant Section Anchors (Methods/Results/Limitations/Ethics/Theory)")
+        for a in distant_anchors[:6]:
+            lines.append(f"- `{a['para_id']}` [{a['section']}]: {a['excerpt'][:95]}")
 
     digest = "\n".join(lines) + "\n"
     if len(digest.encode("utf-8")) > 2900:
@@ -200,6 +251,8 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "case_id": index_payload["case_id"],
         "candidate_count": len(candidates),
         "candidate_ids": index_payload["candidate_ids"],
+        "source_hashes": source_hashes,
+        "distant_anchor_count": len(distant_anchors),
         "digest_path": str(out_dir / "judge_digest.md"),
     }
 

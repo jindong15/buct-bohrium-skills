@@ -16,6 +16,9 @@ def _make_test_docx(path: Path) -> None:
     doc_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Methods</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>本队列仅纳入单中心回顾性病例，相关候选 C01-1 见下文高亮段（本段未高亮）。</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Discussion and Limitations</w:t></w:r></w:p>'
         '<w:p><w:r><w:t>[C01-1] </w:t></w:r>'
         '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>值得注意的是，不仅体现了优势，而且具有深远意义。</w:t></w:r>'
         '<w:r><w:t> 本队列仅纳入单中心病例。</w:t></w:r></w:p>'
@@ -45,7 +48,11 @@ def main() -> int:
 
         run([sys.executable, str(SCRIPTS / "extract_docx_candidates.py"), "--input-dir", str(in_dir), "--out-dir", str(work)])
         idx = json.loads((work / "candidates_index.json").read_text(encoding="utf-8"))
+        # Verify unhighlighted mention of C01-1 does not produce duplicate C01-1-xx and distant anchors exist
         assert idx["candidate_ids"] == ["C01-1", "C01-2"], idx
+        assert "C01_sample.docx" in (idx.get("source_hashes") or {})
+        assert len(idx.get("distant_context_anchors") or []) >= 2
+        assert "值得注意的是" in idx["candidates"][0]["highlighted_span"]
         assert len((work / "judge_digest.md").read_bytes()) <= 3000
 
         good = {
@@ -70,12 +77,13 @@ def main() -> int:
                     },
                 ]
             },
-            "evidence": ["C01_sample.docx"],
+            "evidence": ["C01_sample.docx", idx["source_hashes"]["C01_sample.docx"]],
             "status": "success",
             "uncertainties": [],
         }
         (out / "result.json").write_text(json.dumps(good, ensure_ascii=False), encoding="utf-8")
-        run([sys.executable, str(SCRIPTS / "verify_context_judgments.py"), "--index", str(work / "candidates_index.json"), "--result", str(out / "result.json")], expect=0)
+        rep = json.loads(run([sys.executable, str(SCRIPTS / "verify_context_judgments.py"), "--index", str(work / "candidates_index.json"), "--result", str(out / "result.json")], expect=0).stdout)
+        assert rep["warning_count"] == 0, f"Unexpected warnings: {rep['warnings']}"
 
         # Negative test: non-binary verdict + missing C01-2 -> rc=1
         bad = {

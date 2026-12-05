@@ -13,6 +13,7 @@ Outputs:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -48,21 +49,32 @@ STRAWMAN_RE = re.compile(
 UNGROUNDED_SPECULATION_RE = re.compile(
     r"(?:other\s+unmeasured\s+(?:confounders?|factors?)|unknown\s+confounding|potential\s+hidden\s+biases?|"
     r"cannot\s+rule\s+out\s+(?:numerous|other)\s+unknown|it\s+cannot\s+be\s+ruled\s+out\s+that|"
-    r"可能还存在(?:许多|其他)?未(?:测|知|报告)(?:混杂)?因素|可能受到未测量因素的影响|仍不排除诸多未知偏倚)",
+    r"可能还存在(?:许多|其他)?未(?:测|知|报告)(?:混杂)?因素|可能受到未测量因素的影响|仍不排除诸多未知偏倚|"
+    r"尚不能完全排除|不可避免地存在一定偏差)",
     re.IGNORECASE,
 )
 TIMID_STACK_RE = re.compile(
     r"(?:must\s+be\s+interpreted\s+with\s+extreme\s+caution|remains\s+entirely\s+uncertain\s+whether|"
     r"may\s+potentially\s+suggest\s+a\s+possible|extremely\s+preliminary\s+and\s+speculative|"
+    r"merely\s+exploratory|should\s+not\s+be\s+overinterpreted|cannot\s+draw\s+any\s+firm\s+conclusions|"
     r"尽管本研究[^。]{0,40}但仍需(?:高度)?谨慎|尚不足以得出(?:任何)?确切结论|"
-    r"尚完全不能确定是否|极度谨慎看待|或许有可能提示某种初步趋势|结果高度存疑)",
+    r"尚完全不能确定是否|极度谨慎看待|或许有可能提示某种初步趋势|结果高度存疑|仅供参考)",
     re.IGNORECASE,
 )
 NEUTRAL_FRAMING_RE = re.compile(
     r"(?:remains\s+to\s+be\s+determined\s+whether|warrants?\s+(?:prospective|future)\s+(?:validation|study)|"
-    r"尚待后续(?:前瞻性)?研究进一步检验|未来可进一步验证|值得在更大样本中验证)",
+    r"future\s+(?:studies|work|trials)\s+(?:should|could|will)\s+(?:evaluate|assess|explore)|"
+    r"尚待后续(?:前瞻性)?研究进一步检验|未来可进一步验证|值得在更大样本中验证|后续(?:研究|工作)可进一步)",
     re.IGNORECASE,
 )
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _read_docx_text(path: Path) -> str:
@@ -72,7 +84,7 @@ def _read_docx_text(path: Path) -> str:
         root = ET.fromstring(xml_bytes)
         ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
         paras = []
-        for p in root.findall(".//w:body/w:p", ns):
+        for p in root.findall(".//w:body//w:p", ns):
             t = "".join(el.text for el in p.findall(".//w:t", ns) if el.text).strip()
             if t:
                 paras.append(t)
@@ -126,6 +138,9 @@ def _collect_inputs(input_dir: Path) -> Dict[str, Any]:
     instructions_text = ""
     locked_texts: List[str] = []
     loaded_files: List[str] = []
+    source_hashes: Dict[str, str] = {}
+    if case_path and case_path.is_file():
+        source_hashes[case_path.name] = _sha256(case_path)
 
     for k in ("draft", "manuscript", "discussion", "draft_text", "manuscript_text", "input_text"):
         v = case_data.get(k)
@@ -149,6 +164,7 @@ def _collect_inputs(input_dir: Path) -> Dict[str, Any]:
             continue
         rel = str(p.relative_to(input_dir))
         loaded_files.append(rel)
+        source_hashes[rel] = _sha256(p)
         low = p.name.lower()
         if p.suffix.lower() == ".json":
             try:
@@ -182,6 +198,7 @@ def _collect_inputs(input_dir: Path) -> Dict[str, Any]:
     return {
         "case_data": case_data,
         "loaded_files": loaded_files,
+        "source_hashes": source_hashes,
         "draft_text": draft_text,
         "records_text": records_text,
         "instructions_text": instructions_text,
@@ -242,12 +259,13 @@ def analyze(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                 "preview": txt[:180],
             })
 
-    neutral_cues = sorted(set(m.group(0) for m in NEUTRAL_FRAMING_RE.finditer(draft_text)))
+    neutral_cues = sorted(set(m.group(0) for m in NEUTRAL_FRAMING_RE.finditer(anchor_src)))
     analysis = {
         "case_id": case_id,
         "deliverable_mode": deliverable_mode,
         "output_contract_keys": _extract_contract_keys(case_data),
         "loaded_files": bundle["loaded_files"],
+        "source_hashes": bundle["source_hashes"],
         "paragraph_count": len(paras),
         "paragraphs": paras,
         "locked_sections": bundle["locked_texts"],
@@ -259,6 +277,7 @@ def analyze(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
             "design_markers": design_markers,
             "negative_result_markers": negative_markers,
             "reported_limitation_markers": limitation_markers,
+            "author_future_suggestions": neutral_cues,
         },
         "candidate_flags": candidates,
         "draft_text": draft_text,
@@ -276,7 +295,7 @@ def analyze(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         f"- **Design limits**: {design_markers}",
         f"- **Negative/null results**: {negative_markers}",
         f"- **Reported limitations**: {limitation_markers}",
-        f"- **Neutral future/open framing (keep natural)**: {neutral_cues}",
+        f"- **Author future suggestions (protected)**: {neutral_cues}",
         f"- **Key p-values**: {protected_pvals[:12]} | **Locked sections**: {len(bundle['locked_texts'])}",
         "\n## Paragraph Scan",
     ]

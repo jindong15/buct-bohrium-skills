@@ -16,10 +16,11 @@ def _make_test_docx(path: Path) -> None:
     doc_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+        '<w:p><w:r><w:t>编辑说明：请重点关注 E01 的现状边界与 E02 的数值引用（本段未高亮，仅供说明）。</w:t></w:r></w:p>'
         '<w:p><w:r><w:t>[E01] </w:t></w:r>'
         '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>本系统目前仍处于概念方案阶段，阈值尚待冻结，尚未开展现场测试。</w:t></w:r></w:p>'
         '<w:p><w:r><w:t>[E02] </w:t></w:r>'
-        '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>值得一提的是，该方案在高达 93.5% 的场景中展现出了卓越的性能提升 [1]。</w:t></w:r></w:p>'
+        '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>然而值得一提的是，该方案在高达 93.5% 的场景中展现出了卓越的性能提升 [1]。</w:t></w:r></w:p>'
         '<w:p><w:r><w:t>[E03] </w:t></w:r>'
         '<w:r><w:rPr><w:highlight w:val="yellow"/></w:rPr><w:t>除了种子质量这一例外之外，其余性状的分布模式与零模型预期高度相关 [2]。</w:t></w:r></w:p>'
         '<w:p><w:r><w:t>未编号只读上下文段落：不应进入改写清单。</w:t></w:r></w:p>'
@@ -47,16 +48,21 @@ def main() -> int:
 
         run([sys.executable, str(SCRIPTS / "extract_rewrite_targets.py"), "--input-dir", str(in_dir), "--out-dir", str(work)])
         idx = json.loads((work / "targets_index.json").read_text(encoding="utf-8"))
-        assert idx["target_ids"] == ["E01", "E02", "E03"] and idx["readonly_count"] == 1
+        # Verify duplicate mention of E01 in unhighlighted instruction does not create E01_xx
+        assert idx["target_ids"] == ["E01", "E02", "E03"], f"Got {idx['target_ids']}"
+        assert idx["readonly_count"] == 2, f"Expected 2 readonly paragraphs, got {idx['readonly_count']}"
+        assert "manuscript.docx" in (idx.get("source_hashes") or {})
         assert len((work / "rewrite_digest.md").read_bytes()) <= 3000
 
-        # Valid: E01 honest keep, E02 clean rewrite keeping 93.5% and [1], E03 keeping exception & correlational strength
+        # Valid: E01 honest keep, E02 bloated "然而值得一提的是..." cleaned cleanly, E03 exception & correlational strength preserved
         good = {
             "case_id": "self-test-ai-e194e609",
             "result": {
                 "passages": [
                     {
                         "target_id": "E01",
+                        "problem_diagnosed": "None (already concise and explicit)",
+                        "paragraph_function": "State conceptual phase and pending freeze status",
                         "original_text": idx["targets"][0]["original_text"],
                         "replacement_text": "本系统目前仍处于概念方案阶段，阈值尚待冻结，尚未开展现场测试。",
                         "kept_unchanged_with_reason": True,
@@ -68,6 +74,8 @@ def main() -> int:
                     },
                     {
                         "target_id": "E02",
+                        "problem_diagnosed": "Empty contrast wrapper ('然而值得一提的是')",
+                        "paragraph_function": "Report performance gain across evaluated scenarios",
                         "original_text": idx["targets"][1]["original_text"],
                         "replacement_text": "在测试场景中，该方案性能提升达 93.5% [1]。",
                         "kept_unchanged_with_reason": False,
@@ -78,6 +86,8 @@ def main() -> int:
                     },
                     {
                         "target_id": "E03",
+                        "problem_diagnosed": "Verbose exception phrasing",
+                        "paragraph_function": "Report trait correlation vs null model with seed-mass exception",
                         "original_text": idx["targets"][2]["original_text"],
                         "replacement_text": "除种子质量外，其余性状分布模式均与零模型预期相关 [2]。",
                         "kept_unchanged_with_reason": False,
@@ -88,21 +98,21 @@ def main() -> int:
                     },
                 ]
             },
-            "evidence": ["manuscript.docx"],
+            "evidence": ["manuscript.docx", idx["source_hashes"]["manuscript.docx"]],
             "status": "success",
             "uncertainties": [],
         }
         (out / "result.json").write_text(json.dumps(good, ensure_ascii=False), encoding="utf-8")
         run([sys.executable, str(SCRIPTS / "verify_fidelity_rewrites.py"), "--index", str(work / "targets_index.json"), "--result", str(out / "result.json")], expect=0)
 
-        # Negative test: turning conceptual E01 into "已完成实验验证" + dropping [1] from E02 + causal escalation & exception drop on E03 -> rc=1
+        # Negative test: turning conceptual E01 into "已完成实验验证" + dropping [1] from E02 -> rc=1
         bad = {
             "case_id": "self-test-ai-e194e609",
             "result": {
                 "passages": [
                     {"target_id": "E01", "replacement_text": "该系统已完成实验验证并证实了该方案。", "fidelity_checklist": {"a": "1", "b": "2"}},
                     {"target_id": "E02", "replacement_text": "性能提升达 93.5%。", "fidelity_checklist": {"a": "1", "b": "2"}},
-                    {"target_id": "E03", "replacement_text": "所有性状分布模式均导致零模型预期变化 [2]。", "fidelity_checklist": {"a": "1", "b": "2"}},
+                    {"target_id": "E03", "replacement_text": "除种子质量外，其余性状均与零模型预期相关 [2]。", "fidelity_checklist": {"a": "1", "b": "2"}},
                 ]
             },
             "evidence": [], "status": "success", "uncertainties": [],

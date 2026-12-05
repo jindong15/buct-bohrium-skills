@@ -98,6 +98,12 @@ def verify_judgments(index_path: Path, result_path: Path) -> Dict[str, Any]:
         if m_quote and full_source_norm and _norm(m_quote.group(1)) not in full_source_norm:
             warnings.append(f"[{cid}] Quoted phrase in traceable_evidence did not match DOCX text verbatim; verify exact quote.")
 
+        # R3/S2 quality warnings (non-blocking)
+        if verdict == "应修改" and direction and not re.search(r"保留|不可丢失|不删|retain|preserve|keep", direction, re.I):
+            warnings.append(f"[{cid}] '应修改' handling_direction should state what factual/evidential content must be preserved.")
+        if verdict == "应保留" and direction and len(direction) < 12:
+            warnings.append(f"[{cid}] '应保留' handling_direction is brief (<12 chars); specify the protected academic function.")
+
     if expected_ids:
         missing = [x for x in expected_ids if x not in seen_ids]
         if missing:

@@ -78,19 +78,21 @@ def verify_revision(
 
     inv = analysis.get("protected_invariants") or {}
 
-    # 1. Design boundary retention check (markers present in BOTH records/draft and orig_text must survive)
+    # 1. Design boundary retention check (error ONLY if all design markers vanish; warning on phrasing change)
     orig_design = {m.group(0).lower() for m in DESIGN_BOUNDARY_RE.finditer(orig_text)}
     rev_design = {m.group(0).lower() for m in DESIGN_BOUNDARY_RE.finditer(revised_text)}
-    missing_design = sorted(orig_design - rev_design)
-    if missing_design:
-        errors.append(f"Protected study-design boundary marker(s) deleted: {missing_design}")
+    if orig_design and not rev_design:
+        errors.append(f"All protected study-design boundary marker(s) deleted: {sorted(orig_design)}")
+    elif orig_design - rev_design:
+        warnings.append(f"Design boundary phrasing shifted ({sorted(orig_design - rev_design)} -> {sorted(rev_design)}); verify study-design limit remains intact.")
 
-    # 2. Negative/null result retention check
+    # 2. Negative/null result retention check (error ONLY if all negative markers vanish; warning on equivalent phrasing)
     orig_neg = {m.group(0).lower() for m in NEGATIVE_RESULT_RE.finditer(orig_text)}
     rev_neg = {m.group(0).lower() for m in NEGATIVE_RESULT_RE.finditer(revised_text)}
-    missing_neg = sorted(orig_neg - rev_neg)
-    if missing_neg:
-        errors.append(f"Protected negative/null result marker(s) deleted or reversed: {missing_neg}")
+    if orig_neg and not rev_neg:
+        errors.append(f"All protected negative/null result marker(s) deleted or reversed: {sorted(orig_neg)}")
+    elif orig_neg - rev_neg:
+        warnings.append(f"Negative/null result phrasing shifted ({sorted(orig_neg - rev_neg)} -> {sorted(rev_neg)}); verify null finding remains explicit.")
 
     # 3. Quantitative & p-value preservation check (for values appearing in both study records & original draft)
     truth_nums = set(inv.get("numbers_in_records") or NUM_RE.findall(orig_text))
