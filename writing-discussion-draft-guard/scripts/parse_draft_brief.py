@@ -58,7 +58,7 @@ def _read_docx_text(path: Path) -> str:
         ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
         return "\n\n".join(
             "".join(t.text for t in p.findall(".//w:t", ns) if t.text).strip()
-            for p in root.findall(".//w:body/w:p", ns)
+            for p in root.findall(".//w:body//w:p", ns)
             if "".join(t.text for t in p.findall(".//w:t", ns) if t.text).strip()
         )
     except Exception:

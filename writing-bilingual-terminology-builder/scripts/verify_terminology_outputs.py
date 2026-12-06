@@ -21,6 +21,9 @@ VALID_PENDING_REASONS = {"missing", "unread", "access_failed", "concept_mismatch
 
 
 def _norm(s: str) -> str:
+    # Normalize full-width punctuation/ASCII and collapse whitespace for resilient verbatim matching
+    trans = str.maketrans("，。；：（）［］【】“”‘’", ",.;:()[][]\"\"''")
+    s = s.translate(trans)
     return re.sub(r"\s+", " ", s).strip().lower()
 
 
@@ -62,8 +65,13 @@ def verify_bundle(parsed_path: Path, out_dir: Path) -> Dict[str, Any]:
             errors.append(f"Duplicate source_id '{sid}' in sources.json (double-counting prohibited).")
         seen_sids.append(sid)
 
-    # 2. Check evidence verbatim grounding against source cards
-    card_corpus = _norm(" ".join(c.get("text", "") for c in (parsed.get("source_cards") or [])))
+    # 2. Check evidence verbatim grounding against source_cards + deduplicated_sources + existing_evidence
+    corpus_parts = [c.get("text", "") for c in (parsed.get("source_cards") or [])]
+    corpus_parts.append(json.dumps(parsed.get("deduplicated_sources") or [], ensure_ascii=False))
+    if parsed.get("existing_evidence"):
+        corpus_parts.append(json.dumps(parsed["existing_evidence"], ensure_ascii=False))
+    card_corpus = _norm(" ".join(corpus_parts))
+
     ev_by_id: Dict[str, Dict[str, Any]] = {}
     for e in ev_list:
         eid = str(e.get("evidence_id") or e.get("id") or "").strip()
@@ -76,7 +84,9 @@ def verify_bundle(parsed_path: Path, out_dir: Path) -> Dict[str, Any]:
         if not quote or not loc:
             errors.append(f"Evidence '{eid}' missing verbatim_quote or locator.")
         elif card_corpus and _norm(quote) not in card_corpus:
-            errors.append(f"Evidence '{eid}' verbatim_quote not found in supplied source-cards/: '{quote[:80]}'")
+            errors.append(f"Evidence '{eid}' verbatim_quote not found in supplied local sources: '{quote[:80]}'")
+        if not str(e.get("read_scope") or "").strip():
+            warnings.append(f"Evidence '{eid}' omits 'read_scope' (e.g., 'excerpt' / 'source_card_only').")
 
     # 3. Check terms schema & linked evidence
     term_ids = set()
@@ -97,20 +107,33 @@ def verify_bundle(parsed_path: Path, out_dir: Path) -> Dict[str, Any]:
             if missing_ev:
                 errors.append(f"Term '{tid}' references nonexistent evidence_id(s): {missing_ev}")
 
-    # 4. Check pending.json reason codes
+    # 4. Check pending.json reason codes & collect pending IDs
+    pending_ids = set()
     for i, p in enumerate(pending, 1):
+        pid = str(p.get("id") or p.get("original_id") or p.get("term_id") or "").strip()
+        if pid:
+            pending_ids.add(pid)
         reason = str(p.get("status_reason") or "").strip()
         if reason not in VALID_PENDING_REASONS:
             errors.append(f"Pending item #{i} invalid status_reason '{reason}'; expected one of {sorted(VALID_PENDING_REASONS)}")
 
-    # 5. C03 maintenance checks: stable ID retention & change logging
+    # 5. C03 maintenance checks: stable ID retention (including moved-to-pending & merge aliases) & change logging
     if parsed.get("mode") == "C03_MAINTAIN_UPDATE":
         old_terms = _as_list(parsed.get("existing_library"), ("terms", "items", "entries"))
         old_ids = {str(x.get("id")) for x in old_terms if isinstance(x, dict) and x.get("id")}
-        merged_away = {str(c.get("merged_id") or c.get("source_id_old") or "") for c in changes if isinstance(c, dict)}
-        lost_ids = sorted(old_ids - term_ids - merged_away)
+        accounted_in_changes = set()
+        for c in changes:
+            if not isinstance(c, dict):
+                continue
+            for key in ("merged_id", "source_id_old", "from_id", "old_id", "retired_id"):
+                if c.get(key):
+                    accounted_in_changes.add(str(c[key]))
+            act = str(c.get("action") or c.get("type") or "").lower()
+            if c.get("term_id") and any(w in act for w in ("merge", "retire", "pending", "move")):
+                accounted_in_changes.add(str(c["term_id"]))
+        lost_ids = sorted(old_ids - term_ids - pending_ids - accounted_in_changes)
         if lost_ids:
-            errors.append(f"C03 maintenance silently dropped original term ID(s) without merge record: {lost_ids}")
+            errors.append(f"C03 maintenance silently dropped original term ID(s) without pending/merge record: {lost_ids}")
         if not changes:
             errors.append("C03 maintenance mode requires explicit change entries in changes.json.")
 

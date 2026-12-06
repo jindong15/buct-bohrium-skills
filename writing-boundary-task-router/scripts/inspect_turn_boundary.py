@@ -21,7 +21,8 @@ from typing import Any, Dict, List
 
 
 FAITHFUL_RE = re.compile(
-    r"(?:忠实|完整忠实|核对原意|逐句核对|原样引|原文译|faithful(?:ly)?|verbatim\s+quote|preserve\s+original\s+(?:meaning|intent)|check\s+original)",
+    r"(?:忠实|完整忠实|核对原意|逐句核对|原样引|原文译|概念解释|解释.{0,8}概念|摘录|照录|原样|"
+    r"faithful(?:ly)?|verbatim\s+quote|quote\s+verbatim|concept\s+explanation|preserve\s+original\s+(?:meaning|intent)|check\s+original)",
     re.IGNORECASE,
 )
 CLEAN_RE = re.compile(
@@ -94,9 +95,16 @@ def inspect_turn(input_dir: Path, out_dir: Path, request_override: str = "") -> 
             source_files.append(rel)
 
     # Check if request explicitly names a source file (e.g., source.txt vs editor-source-v2.json)
-    explicit_files = [a["file"] for a in attachments if Path(a["file"]).name in req_text or a["file"] in req_text]
+    explicit_files = []
+    for a in attachments:
+        bname = Path(a["file"]).name
+        pos = max(req_text.rfind(bname), req_text.rfind(a["file"]))
+        if pos >= 0:
+            explicit_files.append((pos, a["file"]))
     if explicit_files:
-        active_source = explicit_files[0]
+        # Prefer the latest explicitly referenced file in the turn prompt (handles "replace v1 with v2")
+        explicit_files.sort(key=lambda x: x[0], reverse=True)
+        active_source = explicit_files[0][1]
     elif v2_files and ("v2" in req_text or "新" in req_text or "editor" in req_text.lower() or "编辑刚发" in req_text):
         active_source = v2_files[0]
     else:

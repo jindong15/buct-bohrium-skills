@@ -26,7 +26,7 @@ def main() -> int:
 
         (in_dir / "input.json").write_text(json.dumps({
             "case_id": "self-test-b54a152b",
-            "study_records": "非随机对照队列（n=80）：治疗组催化降解率达 91.2%（p = 0.003）；但反应速率在低浓度下无显著差异（p = 0.48）。",
+            "study_records": "非随机对照队列（n=80）：治疗组催化降解率达 91.2%（p = 0.003）；但反应速率在低浓度下无显著差异（p = 0.48）。真实局限：样本随访仅 14 天。",
             "outline": [
                 {"text": "治疗组在主反应中降解率达 91.2%", "source_status": "established_fact"},
                 {"text": "温度波动会不会还有别的影响？", "source_status": "unverified_question"},
@@ -39,9 +39,10 @@ def main() -> int:
         digest = (work / "draft_digest.md").read_text(encoding="utf-8")
         assert "UNVERIFIED_QUESTION" in digest and "非随机" in digest and len(digest.encode("utf-8")) <= 3000
 
+        # Positive test: natural paraphrased negative result ("未见显著差异") + real recorded limitation + open framing of unverified question -> rc=0
         good_draft = (
             "在这项非随机对照队列（n=80）中，治疗组的主反应催化降解率达到 91.2%（p = 0.003）；"
-            "同时，低浓度下的反应速率未见组间差异（无显著差异，p = 0.48），上述实证边界为催化条件界定了适用范围。\n\n"
+            "同时，低浓度下的反应速率未见显著差异（p = 0.48），受限于仅 14 天的随访周期，上述边界界定了该催化条件的适用范围。\n\n"
             "关于温度波动是否产生额外作用，目前研究记录尚未涵盖相关测定，仍有待后续实验进一步核实。"
             "未来建议在规范温控条件下开展多中心随机对照验证。"
         )
@@ -51,7 +52,7 @@ def main() -> int:
              "--analysis", str(work / "brief_analysis.json"), "--draft", str(work / "good.md"),
              "--result", str(out / "result.json")], expect=0)
 
-        # Negative test: turning unverified question into stated defect + appending rubric table + dropping negative result -> rc=1
+        # Negative test: turning unverified question ("温度波动") into stated defect + appending rubric table + dropping negative result -> rc=1
         bad_draft = (
             "在这项非随机研究中，治疗组降解率达 91.2%（p = 0.003）。"
             "然而本研究存在温度波动的缺陷，且适用于所有情况仍需极度谨慎看待全部发现。\n\n## 来源核对表\n| x | y |"

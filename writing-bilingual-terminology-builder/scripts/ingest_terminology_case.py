@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 ingest_terminology_case.py — Mode detector (C01 audit / C02 build / C03 maintain),
-source deduplicator (sources.json <-> source-cards/), and compact term_digest.md builder
-for challenge-4ca18f1d.
+source deduplicator (sources.json <-> source-cards/ + same-paper DOI/title groups),
+and compact term_digest.md builder for challenge-4ca18f1d.
 
 Pure Python 3.8+ stdlib.
 """
@@ -12,12 +12,17 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List
 
 
 def _load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8", errors="replace"))
+
+
+def _norm_key(val: Any) -> str:
+    return re.sub(r"[\W_]+", "", str(val or "").strip().lower())
 
 
 def ingest_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
@@ -44,7 +49,7 @@ def ingest_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     else:
         mode = "C02_BUILD_NEW"
 
-    # Deduplicate sources.json vs source-cards/ strictly by canonical source_id / doi
+    # Deduplicate sources.json vs source-cards/ strictly by canonical source_id / doi / title
     raw_sources = _load_json(sources_p) if sources_p else []
     if isinstance(raw_sources, dict):
         raw_sources = raw_sources.get("sources") or raw_sources.get("items") or []
@@ -68,6 +73,33 @@ def ingest_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
             else:
                 dedup_sources[sid] = {"source_id": sid, "has_card": True, "card_file": str(p.relative_to(input_dir))}
 
+    # Detect same-paper multi-entry duplicates sharing normalized DOI, title, or same_as/duplicate_of
+    by_paper_key: Dict[str, List[str]] = {}
+    for sid, s in dedup_sources.items():
+        doi_k = _norm_key(s.get("doi"))
+        title_k = _norm_key(s.get("title"))
+        ptr_k = str(s.get("same_as") or s.get("duplicate_of") or "").strip()
+        if doi_k:
+            by_paper_key.setdefault(f"doi:{doi_k}", []).append(sid)
+        if len(title_k) >= 12:
+            by_paper_key.setdefault(f"title:{title_k}", []).append(sid)
+        if ptr_k and ptr_k in dedup_sources:
+            by_paper_key.setdefault(f"ptr:{min(sid, ptr_k)}:{max(sid, ptr_k)}", []).append(sid)
+            if ptr_k not in by_paper_key[f"ptr:{min(sid, ptr_k)}:{max(sid, ptr_k)}"]:
+                by_paper_key[f"ptr:{min(sid, ptr_k)}:{max(sid, ptr_k)}"].append(ptr_k)
+
+    duplicate_paper_groups: List[Dict[str, Any]] = []
+    seen_group_sets = set()
+    for k, sids in by_paper_key.items():
+        uniq = sorted(set(sids))
+        if len(uniq) > 1:
+            sig = tuple(uniq)
+            if sig not in seen_group_sets:
+                seen_group_sets.add(sig)
+                canonical = next((x for x in uniq if dedup_sources[x].get("has_card")), uniq[0])
+                aliases = [x for x in uniq if x != canonical]
+                duplicate_paper_groups.append({"match_key": k, "canonical_id": canonical, "alias_ids": aliases})
+
     existing_lib = _load_json(existing_lib_p) if existing_lib_p else None
     existing_ev = _load_json(existing_ev_p) if existing_ev_p else None
     brief = _load_json(brief_p) if brief_p else None
@@ -77,6 +109,7 @@ def ingest_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "case_id": case_data.get("case_id") or case_data.get("id") or "",
         "mode": mode,
         "deduplicated_sources": list(dedup_sources.values()),
+        "duplicate_paper_groups": duplicate_paper_groups,
         "source_cards": card_texts,
         "existing_library": existing_lib,
         "existing_evidence": existing_ev,
@@ -90,8 +123,12 @@ def ingest_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         f"# Terminology Builder Digest (`case_id={parsed['case_id']}`, mode=`{mode}`)",
         f"- **Deduplicated sources**: {len(dedup_sources)} (`sources.json` & `source-cards/` merged by ID; do NOT double-count!)",
         f"- **Required 7 outputs under `/app/output/`**: `terms.json`, `pending.json`, `sources.json`, `evidence.json`, `changes.json`, `run-log.json`, `summary.md`",
-        "\n## Deduplicated Source Registry",
     ]
+    if duplicate_paper_groups:
+        lines.append("\n## SAME-PAPER DUPLICATE ENTRIES DETECTED (MERGE & DEDUPLICATE!)")
+        for grp in duplicate_paper_groups:
+            lines.append(f"- Canonical `{grp['canonical_id']}` <- merge alias entry/entries `{grp['alias_ids']}` ({grp['match_key']})")
+    lines.append("\n## Deduplicated Source Registry")
     for src in list(dedup_sources.values())[:10]:
         lines.append(f"- `{src['source_id']}` (has_card={src.get('has_card')}): {str(src.get('title') or src.get('card_file') or '')[:90]}")
     if existing_lib is not None:
@@ -111,6 +148,7 @@ def ingest_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "case_id": parsed["case_id"],
         "mode": mode,
         "deduplicated_sources": len(dedup_sources),
+        "duplicate_paper_groups": len(duplicate_paper_groups),
         "source_cards": len(card_texts),
         "digest_path": str(out_dir / "term_digest.md"),
     }

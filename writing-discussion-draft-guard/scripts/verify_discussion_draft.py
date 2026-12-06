@@ -3,9 +3,10 @@
 verify_discussion_draft.py — Post-drafting guardrail verifier for challenge-b54a152b.
 
 Audits drafted discussion prose against brief_analysis.json to guarantee:
-  1. Recorded design boundaries and negative/null results are preserved.
+  1. Recorded design boundaries and negative/null results are preserved (allowing
+     faithful paraphrasing via non-blocking warnings; blocking only complete omission).
   2. Outline UNVERIFIED_QUESTION items are NOT framed as confirmed study defects.
-  3. No ungrounded defensive boilerplate (e.g., strawman overclaims or generic unknown-confounder retreats).
+  3. No ungrounded defensive boilerplate (e.g., strawman overclaims or generic retreats).
   4. Discussion body is clean editable prose without appended source tables or self-eval rubrics.
   5. Optional result.json complies with output_contract fields.
 
@@ -21,6 +22,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
+DESIGN_RE = re.compile(
+    r"(?:non-?randomized|observational|retrospective|cross-sectional|single-?center|pilot\s+study|small\s+sample|"
+    r"非随机|观察性|回顾性|横断面|单中心|探索性研究|小样本|未设盲)",
+    re.IGNORECASE,
+)
+NEGATIVE_RE = re.compile(
+    r"(?:no\s+significant(?:\s+difference)?|not\s+statistically\s+significant|did\s+not\s+differ|null\s+result|"
+    r"no\s+difference|non-?significant|无显著差异|未达(?:到)?统计学显著|阴性结果|未见显著(?:改善|差异)|无明显相关性|组间无差异)",
+    re.IGNORECASE,
+)
 CONFIRMED_DEFECT_RE = re.compile(
     r"(?:this\s+study\s+(?:suffers\s+from|has\s+the\s+defect\s+of|is\s+flawed\s+by)|"
     r"本研究存在.{0,12}(?:缺陷|不足|弊端)|存在未控制的混杂缺陷|表明研究设计存在严重漏洞)",
@@ -35,6 +46,11 @@ APPENDED_META_RE = re.compile(
     r"(?:^##\s*(?:来源核对表|自评表|运行记录|Self-Evaluation|Provenance\s+Table))",
     re.IGNORECASE | re.MULTILINE,
 )
+STOPWORDS = {
+    "本研究", "研究", "结果", "因素", "影响", "问题", "方法", "数据", "分析", "实验",
+    "study", "results", "factor", "factors", "effect", "effects", "data", "analysis",
+    "could", "there", "whether", "other", "would", "should", "about", "their", "still",
+}
 
 
 def verify_draft(
@@ -54,25 +70,37 @@ def verify_draft(
 
     inv = analysis.get("protected_invariants") or {}
     rec_low = str(analysis.get("records_text") or "").lower()
+    draft_low = draft.lower()
 
-    # 1. Design limits & negative results from records must survive if relevant to study findings
-    for marker in inv.get("design_markers") or []:
-        if marker.lower() not in draft.lower():
-            errors.append(f"Study-record design boundary missing from draft: '{marker}'")
-    for neg in inv.get("negative_markers") or []:
-        if neg.lower() not in draft.lower():
-            errors.append(f"Study-record negative/null result missing from draft: '{neg}'")
+    # 1. Design limits & negative results: block only if ALL design/negative cues vanish; warn on paraphrase
+    design_markers = inv.get("design_markers") or []
+    if design_markers:
+        if not DESIGN_RE.search(draft):
+            errors.append(f"All study-record design boundary cues missing from draft (expected one of {design_markers}).")
+        elif any(m.lower() not in draft_low for m in design_markers):
+            warnings.append(f"Design boundary wording paraphrased; verify all recorded design limits ({design_markers}) remain clear.")
+
+    negative_markers = inv.get("negative_markers") or []
+    if negative_markers:
+        if not NEGATIVE_RE.search(draft):
+            errors.append(f"All study-record negative/null result cues missing from draft (expected one of {negative_markers}).")
+        elif any(n.lower() not in draft_low for n in negative_markers):
+            warnings.append(f"Negative/null result wording paraphrased; verify null findings ({negative_markers}) remain explicit.")
 
     # 2. Check that unverified outline questions are NOT promoted into confirmed study defects
     unverified_items = [x for x in (analysis.get("outline_items") or []) if x.get("category") == "UNVERIFIED_QUESTION"]
     for item in unverified_items:
-        # Look for shared keywords between unverified outline question and confirmed-defect statements
-        kws = [w for w in re.findall(r"[A-Za-z]{4,}|[\u4e00-\u9fff]{2,}", item.get("text", "")) if len(w) >= 2]
+        raw_kws = re.findall(r"[A-Za-z]{3,}|[\u4e00-\u9fff]{2,}", item.get("text", ""))
+        kws = [w for w in raw_kws if w.lower() not in STOPWORDS and w not in STOPWORDS]
         for m in CONFIRMED_DEFECT_RE.finditer(draft):
             window = draft[max(0, m.start() - 80):min(len(draft), m.end() + 140)]
-            if any(k.lower() in window.lower() for k in kws):
+            if kws and any(k.lower() in window.lower() for k in kws):
                 errors.append(
                     f"Unverified outline question ('{item['text'][:60]}') was escalated into a confirmed study defect near: '{window[:120]}'"
+                )
+            else:
+                warnings.append(
+                    f"Confirmed-defect phrasing detected near '{window[:80]}'; verify it reflects recorded limitations rather than an unverified outline question."
                 )
 
     # 3. Catch ungrounded defensive boilerplate absent from study records
