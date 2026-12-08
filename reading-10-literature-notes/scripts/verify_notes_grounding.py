@@ -82,7 +82,7 @@ def export_markdown(notes: Dict[str, Any], out_path: Path) -> None:
 
 def verify_notes(
     index_path: Path,
-    notes_path: Path,
+    notes_path: Optional[Path],
     result_path: Optional[Path],
     case_path: Optional[Path],
     export_md_path: Optional[Path],
@@ -91,7 +91,13 @@ def verify_notes(
     warnings: List[str] = []
 
     idx = json.loads(index_path.read_text(encoding="utf-8"))
-    notes = json.loads(notes_path.read_text(encoding="utf-8"))
+    res: Dict[str, Any] = json.loads(result_path.read_text(encoding="utf-8")) if (result_path and result_path.is_file()) else {}
+    if notes_path and notes_path.is_file():
+        notes = json.loads(notes_path.read_text(encoding="utf-8"))
+    elif res:
+        notes = res
+    else:
+        return {"passed": False, "error_count": 1, "errors": ["Must provide --notes or a valid --result containing notes fields."]}
 
     has_pdf = bool(idx.get("has_pdf_pages", False))
     para_map = {p["paragraph_id"]: p["verbatim_text"] for p in idx.get("paragraphs") or []}
@@ -152,17 +158,28 @@ def verify_notes(
         for i, s in enumerate(sec_sums):
             check_evidence(f"section_summaries[{i}]({s.get('heading')})", s.get("evidence"))
 
-    # 3. Knowledge points deduplication & grounding
+    # 3. Knowledge points deduplication (canonical_term + alias collision) & grounding
     kps = notes.get("knowledge_points") or []
     seen_canon: Set[str] = set()
+    alias_owner: Dict[str, str] = {}
     for i, kp in enumerate(kps):
-        term = _norm(str(kp.get("canonical_term") or ""))
+        term_raw = str(kp.get("canonical_term") or "")
+        term = _norm(term_raw)
         if not term:
             errors.append(f"knowledge_points[{i}]: missing canonical_term")
         elif term in seen_canon:
-            errors.append(f"knowledge_points[{i}]: duplicate canonical_term '{kp.get('canonical_term')}'")
+            errors.append(f"knowledge_points[{i}]: duplicate canonical_term '{term_raw}'")
+        elif term in alias_owner:
+            errors.append(f"knowledge_points[{i}]: canonical_term '{term_raw}' collides with alias of '{alias_owner[term]}'")
         seen_canon.add(term)
-        check_evidence(f"knowledge_points[{i}]({kp.get('canonical_term')})", kp.get("evidence"))
+        for al in (kp.get("aliases") or []):
+            na = _norm(str(al))
+            if not na:
+                continue
+            if na in seen_canon and na != term:
+                errors.append(f"knowledge_points[{i}]: alias '{al}' collides with existing canonical_term")
+            alias_owner.setdefault(na, term_raw)
+        check_evidence(f"knowledge_points[{i}]({term_raw})", kp.get("evidence"))
 
     # 4. Harbor result.json contract check
     contract_keys: Set[str] = set()
@@ -170,7 +187,6 @@ def verify_notes(
         if not result_path.is_file():
             errors.append(f"result.json not found at {result_path}")
         else:
-            res = json.loads(result_path.read_text(encoding="utf-8"))
             case_data = json.loads(case_path.read_text(encoding="utf-8")) if (case_path and case_path.is_file()) else {}
             exp_cid = case_data.get("case_id") or case_data.get("id")
             if not res.get("case_id"):
@@ -204,9 +220,9 @@ def verify_notes(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify structured paper notes grounding & export Markdown.")
+    parser = argparse.ArgumentParser(description="Verify structured paper notes grounding & export Markdown (v2).")
     parser.add_argument("--index", required=True)
-    parser.add_argument("--notes", required=True)
+    parser.add_argument("--notes", default=None)
     parser.add_argument("--result", default=None)
     parser.add_argument("--case", default=None)
     parser.add_argument("--export-md", default=None)
@@ -215,7 +231,7 @@ def main() -> int:
 
     rep = verify_notes(
         Path(args.index),
-        Path(args.notes),
+        Path(args.notes) if args.notes else None,
         Path(args.result) if args.result else None,
         Path(args.case) if args.case else None,
         Path(args.export_md) if args.export_md else None,

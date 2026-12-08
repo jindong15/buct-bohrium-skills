@@ -35,8 +35,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 # Protected tokens
 NUM_RE = re.compile(r"(?<![A-Za-z0-9_\\])\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![A-Za-z0-9_])")
 CITE_RE = re.compile(
-    r"\\cite[a-z]*\{[^}]+\}|\[@[A-Za-z0-9_:\-.]+(?:\s*;\s*@[A-Za-z0-9_:\-.]+)*\]|\[\s*\d+(?:\s*[-–—,]\s*\d+)*\s*\]"
+    r"\\cite[a-z]*\{[^}]+\}"
+    r"|\[@[A-Za-z0-9_:\-.]+(?:\s*;\s*@[A-Za-z0-9_:\-.]+)*\]"
+    r"|\[\s*\d+(?:\s*[-–—,]\s*\d+)*\s*\]"
+    r"|\([A-Z][A-Za-z\-']+(?:\s+(?:et\s+al\.?|&\s*[A-Z][A-Za-z\-']+|and\s+[A-Z][A-Za-z\-']+))?,\s*(?:19|20)\d{2}[a-z]?(?:\s*;\s*[A-Z][A-Za-z\-']+(?:\s+(?:et\s+al\.?|&\s*[A-Z][A-Za-z\-']+|and\s+[A-Z][A-Za-z\-']+))?,\s*(?:19|20)\d{2}[a-z]?)*\)"
 )
+STAT_SIGN_RE = re.compile(r"(?:p\s*[<>=≤≥]\s*0?\.\d+|±\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*%)", re.IGNORECASE)
 REF_RE = re.compile(
     r"\\ref\{[^}]+\}|\\eqref\{[^}]+\}|\b(?:Fig(?:ure)?\.?|Table|Tab\.?|Eq(?:uation)?\.?)\s*[A-Za-z]?\d+(?:[.\-]\d+)?",
     re.IGNORECASE,
@@ -79,6 +83,16 @@ CHINGLISH_PATTERNS = [
     (re.compile(r"\bobvious(?:ly)?\b", re.IGNORECASE), "Informal/subjective 'obvious(ly)' -> 'pronounced', 'marked', or 'detectable'"),
     (re.compile(r"\baccording\s+to\s+the\s+above\b", re.IGNORECASE), "Literal translation 'according to the above' -> 'based on these findings'"),
     (re.compile(r"\bat\s+the\s+same\s+time\b", re.IGNORECASE), "Wordy connector 'at the same time' -> 'simultaneously' or 'furthermore'"),
+]
+
+ZH_COLLOQUIAL_PATTERNS = [
+    (re.compile(r"做了实验"), "Colloquial '做了实验' -> '开展了实验研究' or '进行了实验测定'"),
+    (re.compile(r"非常明显|很明显"), "Colloquial '非常明显/很明显' -> '显著' or '具有统计学意义的差异'"),
+    (re.compile(r"大大提高|大大降低"), "Informal '大大提高/降低' -> '显著提升/降低' with exact magnitude"),
+    (re.compile(r"很多研究|许多研究"), "Vague '很多/许多研究' -> '已有大量研究' or '多项研究表明'"),
+    (re.compile(r"众所周知|显而易见"), "Subjective filler '众所周知/显而易见' -> state specific mechanism or cite evidence"),
+    (re.compile(r"一般来说"), "Colloquial '一般来说' -> '通常情况下' or specify scope/condition"),
+    (re.compile(r"比较好|很好"), "Imprecise '比较好/很好' -> '表现优异' or state quantitative comparison"),
 ]
 
 US_UK_PAIRS = [
@@ -312,13 +326,19 @@ def run_inspect(input_dir: Path, out_path: Path) -> Dict[str, Any]:
     contract_keys = sorted(_extract_contract_keys(case_data))
 
     chinglish_hits: List[Dict[str, Any]] = []
+    zh_colloquial_hits: List[Dict[str, Any]] = []
     for idx, s in enumerate(sentences, start=1):
         for pat, advice in CHINGLISH_PATTERNS:
             m = pat.search(s)
             if m:
                 chinglish_hits.append({"sentence_id": f"S{idx:03d}", "matched": m.group(0), "advice": advice})
+        for pat, advice in ZH_COLLOQUIAL_PATTERNS:
+            m = pat.search(s)
+            if m:
+                zh_colloquial_hits.append({"sentence_id": f"S{idx:03d}", "matched": m.group(0), "advice": advice})
 
     hype_hits = sorted(set(m.group(0).lower() for m in HYPE_INFORMAL_RE.finditer(text)))
+    protected_stats = sorted({re.sub(r"\s+", "", m.group(0).lower()) for m in STAT_SIGN_RE.finditer(text)})
 
     payload = {
         "case_id": case_data.get("case_id") or case_data.get("id"),
@@ -330,11 +350,13 @@ def run_inspect(input_dir: Path, out_path: Path) -> Dict[str, Any]:
         "protected_citations": sorted(set(CITE_RE.findall(text))),
         "protected_refs": sorted(set(REF_RE.findall(text))),
         "protected_math": sorted(set(MATH_RE.findall(text))),
+        "protected_stats": protected_stats,
         "acronyms": acronyms,
         "acronym_issues": acr_issues,
         "spelling_and_hyphen_drift": style_drift,
         "hype_or_informal_hits": hype_hits,
         "chinglish_hits": chinglish_hits,
+        "zh_colloquial_hits": zh_colloquial_hits,
         "sentences": [{"sentence_id": f"S{i:03d}", "text": s} for i, s in enumerate(sentences, start=1)],
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -346,27 +368,29 @@ def run_inspect(input_dir: Path, out_path: Path) -> Dict[str, Any]:
         "# Manuscript Polishing Inspection Digest",
         f"- **Case ID**: `{payload['case_id']}` | **Files**: `{used_files}` | **Sentences**: {len(sentences)} ({len(text)} chars)",
         f"- **Output contract keys**: `{contract_keys}`",
-        f"- **Protected counts**: numbers={len(payload['protected_numbers'])}, citations={len(payload['protected_citations'])}, fig/tab/eq refs={len(payload['protected_refs'])}, inline math={len(payload['protected_math'])}",
+        f"- **Protected counts**: numbers={len(payload['protected_numbers'])}, stats={len(protected_stats)}, citations={len(payload['protected_citations'])}, fig/tab/eq refs={len(payload['protected_refs'])}, inline math={len(payload['protected_math'])}",
         f"- **Acronyms**: {acronyms or '{}'}",
     ]
     if acr_issues or style_drift:
         d_lines.append("\n## Terminology / Consistency Warnings")
         for x in acr_issues + style_drift:
             d_lines.append(f"- {x}")
-    if hype_hits or chinglish_hits:
+    if hype_hits or chinglish_hits or zh_colloquial_hits:
         d_lines.append("\n## Flagged Register / Chinglish Issues to Polish")
         if hype_hits:
             d_lines.append(f"- Hype/informal tokens: {hype_hits}")
-        for ch in chinglish_hits[:20]:
+        for ch in (chinglish_hits + zh_colloquial_hits)[:25]:
             d_lines.append(f"- `{ch['sentence_id']}` (`{ch['matched']}`): {ch['advice']}")
     digest_path.write_text("\n".join(d_lines) + "\n", encoding="utf-8")
 
     return {
         "sentence_count": len(sentences),
         "protected_numbers": len(payload["protected_numbers"]),
+        "protected_stats": len(protected_stats),
         "protected_citations": len(payload["protected_citations"]),
         "acronyms": len(acronyms),
         "chinglish_hits": len(chinglish_hits),
+        "zh_colloquial_hits": len(zh_colloquial_hits),
         "style_drift_warnings": len(style_drift) + len(acr_issues),
         "digest_path": str(digest_path),
     }
@@ -391,12 +415,14 @@ def _audit_polished_core(
     pol_cites = set(CITE_RE.findall(polished))
     pol_refs = set(REF_RE.findall(polished))
     pol_math = set(MATH_RE.findall(polished))
+    pol_stats = {re.sub(r"\s+", "", m.group(0).lower()) for m in STAT_SIGN_RE.finditer(polished)}
 
     missing_nums = sorted(n for n in (src.get("protected_numbers") or []) if n not in pol_nums)
     added_nums = sorted(n for n in pol_nums if n not in set(src.get("protected_numbers") or []))
     missing_cites = sorted(c for c in (src.get("protected_citations") or []) if c not in pol_cites)
     missing_refs = sorted(r for r in (src.get("protected_refs") or []) if r not in pol_refs)
     missing_math = sorted(m for m in (src.get("protected_math") or []) if m not in pol_math)
+    missing_stats = sorted(s for s in (src.get("protected_stats") or []) if s not in pol_stats)
 
     if missing_nums:
         errors.append(f"Altered or dropped numeric literal(s): {missing_nums}")
@@ -408,6 +434,8 @@ def _audit_polished_core(
         errors.append(f"Altered or dropped Figure/Table/Eq reference(s): {missing_refs}")
     if missing_math:
         errors.append(f"Altered or dropped inline math expression(s): {missing_math}")
+    if missing_stats:
+        errors.append(f"Altered or dropped statistical/uncertainty marker(s): {missing_stats}")
 
     # 2. Sentence-level semantic conservation
     if not isinstance(changelog, list) or not changelog:
@@ -516,6 +544,7 @@ def run_auto_diff(
     (out_changelog.parent / "change_log.md").write_text("\n".join(md_rows) + "\n", encoding="utf-8")
 
     rep = _audit_polished_core(src, polished, changelog, glossary, result_path, case_path)
+    rep["requires_author_confirmation_count"] = sum(1 for c in changelog if c.get("requires_author_confirmation"))
     rep["auto_changelog_path"] = str(out_changelog)
     rep["change_log_md_path"] = str(out_changelog.parent / "change_log.md")
     out_report.parent.mkdir(parents=True, exist_ok=True)

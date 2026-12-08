@@ -25,9 +25,10 @@ def main() -> int:
         in_dir.mkdir(); work.mkdir(); out.mkdir()
 
         (in_dir / "case.json").write_text(json.dumps({
-            "case_id": "self-test-w04-v2",
+            "case_id": "self-test-w04-v3",
             "output_contract": {"required_fields": ["synced_manuscript", "formatted_bibliography", "dedup_log"]},
         }), encoding="utf-8")
+        (in_dir / "task.md").write_text("请按 Vancouver 格式整理参考文献并重排引用编号。\n", encoding="utf-8")
 
         # 1. BibTeX: preprint version of Ji & Yin 2019 + Smith 2020a
         (in_dir / "refs.bib").write_text(
@@ -59,9 +60,10 @@ def main() -> int:
             encoding="utf-8",
         )
 
-        # Parse & deduplicate across all 5 formats
-        run([sys.executable, str(SCRIPTS / "ref_manager.py"), "--mode", "parse-dedup", "--input-dir", str(in_dir), "--style", "gbt7714", "--out-dir", str(work)])
+        # Parse & deduplicate across all 5 formats with --style auto (must detect vancouver from task.md!)
+        run([sys.executable, str(SCRIPTS / "ref_manager.py"), "--mode", "parse-dedup", "--input-dir", str(in_dir), "--style", "auto", "--out-dir", str(work)])
         lib = json.loads((work / "library_canonical.json").read_text(encoding="utf-8"))
+        assert lib["detected_style"] == "vancouver", lib["detected_style"]
         # 7 raw entries -> 2 merged (yin2019pre+ris, smith2020a+plain[1]) -> 5 canonical entries
         assert lib["raw_count"] == 7, f"Expected 7 raw, got {lib['raw_count']}"
         assert lib["canonical_count"] == 5, f"Expected 5 canonical, got {lib['canonical_count']}"
@@ -80,11 +82,35 @@ def main() -> int:
             encoding="utf-8",
         )
         (out / "result.json").write_text(json.dumps({
-            "case_id": "self-test-w04-v2", "status": "success",
+            "case_id": "self-test-w04-v3", "status": "success",
             "synced_manuscript": "manuscript_synced.md", "formatted_bibliography": "references_formatted.txt",
             "dedup_log": lib["dedup_log"], "sources": [{"file": "refs.bib"}, {"file": "extra.ris"}],
             "uncertainty": [], "change_records": [{"action": "dedup_and_renumber"}],
         }), encoding="utf-8")
+
+        # Sync in auto-detected Vancouver style first & verify change_records + Vancouver format
+        run([sys.executable, str(SCRIPTS / "ref_manager.py"), "--mode", "sync-and-verify",
+             "--library", str(work / "library_canonical.json"), "--manuscript", str(ms), "--style", "auto",
+             "--out-manuscript", str(out / "ms_van.md"), "--out-bib", str(out / "bib_van.txt"),
+             "--result", str(out / "result.json"), "--case", str(in_dir / "case.json"),
+             "--report-out", str(work / "rep_van.json")], expect=0)
+        bib_van = (out / "bib_van.txt").read_text(encoding="utf-8")
+        rep_van = json.loads((work / "rep_van.json").read_text(encoding="utf-8"))
+        assert "1. Chen, L." in bib_van and ";2021" not in bib_van and "2021;60(12):6500-6510." in bib_van, bib_van
+        assert len(rep_van["change_records"]) >= 1, rep_van["change_records"]
+
+        # Test paragraph-end citation-dump warning (>=3 sentences, >=4 refs dumped only at final sentence)
+        dump_ms = work / "dump.md"
+        dump_ms.write_text(
+            f"First claim has no citation. Second claim has no citation. Everything rests on prior work [2] [@yin2019pre] [@{cnki_key}] [@{enw_key}].\n",
+            encoding="utf-8",
+        )
+        run([sys.executable, str(SCRIPTS / "ref_manager.py"), "--mode", "sync-and-verify",
+             "--library", str(work / "library_canonical.json"), "--manuscript", str(dump_ms), "--style", "gbt7714",
+             "--out-manuscript", str(work / "dump_out.md"), "--out-bib", str(work / "dump_bib.txt"),
+             "--report-out", str(work / "rep_dump.json")], expect=0)
+        rep_dump = json.loads((work / "rep_dump.json").read_text(encoding="utf-8"))
+        assert any("final sentence" in w for w in rep_dump["warnings"]), rep_dump["warnings"]
 
         # Sync in GB/T 7714-2015
         run([sys.executable, str(SCRIPTS / "ref_manager.py"), "--mode", "sync-and-verify",
@@ -120,7 +146,7 @@ def main() -> int:
              "--library", str(work / "library_canonical.json"), "--manuscript", str(bad_ms), "--style", "gbt7714",
              "--out-manuscript", str(work / "b_ms.md"), "--out-bib", str(work / "b_bib.txt")], expect=1)
 
-    print("ALL WRITING-04 V2 SELF-TESTS PASSED!")
+    print("ALL WRITING-04 V3 SELF-TESTS PASSED!")
     return 0
 
 

@@ -815,6 +815,14 @@ def format_entry(entry: Dict[str, Any], style: str, index: int) -> str:
         doi_part = f" https://doi.org/{doi}" if doi else ""
         return f"{index}. {auth_str} {title}. {venue}{vol_part}{page_part} ({year}).{doi_part}".strip()
 
+    if style == "vancouver":
+        auth_str = ", ".join(authors[:6]) + (", et al." if len(authors) > 6 else "")
+        vol_part = f"{vol}" + (f"({num})" if num else "") if vol else ""
+        vp_part = f";{vol_part}:{pages}" if (vol_part and pages) else (f";{vol_part}" if vol_part else (f":{pages}" if pages else ""))
+        venue_part = f" {venue}." if venue else ""
+        doi_part = f" doi:{doi}." if doi else ""
+        return f"{index}. {auth_str}. {title}.{venue_part} {year}{vp_part}.{doi_part}".strip()
+
     # BibTeX
     etype = entry.get("entry_type") or "article"
     lines = [f"@{etype}{{{entry['key']},"]
@@ -893,7 +901,43 @@ def _extract_contract_keys(case_data: Dict[str, Any]) -> Set[str]:
         for k in ("properties", "fields"):
             if isinstance(oc.get(k), dict):
                 keys.update(oc[k].keys())
+        if isinstance(oc.get("fields"), list):
+            for it in oc["fields"]:
+                if isinstance(it, str):
+                    keys.add(it)
+                elif isinstance(it, dict) and isinstance(it.get("name"), str):
+                    keys.add(it["name"])
+    elif isinstance(oc, list):
+        for it in oc:
+            if isinstance(it, str):
+                keys.add(it)
+            elif isinstance(it, dict) and isinstance(it.get("name"), str):
+                keys.add(it["name"])
     return keys
+
+
+def _detect_requested_style(input_dir: Path) -> Tuple[str, bool]:
+    blob_parts: List[str] = []
+    for name in ("task.md", "case.json"):
+        p = input_dir / name
+        if p.is_file():
+            blob_parts.append(p.read_text(encoding="utf-8", errors="replace"))
+    blob = "\n".join(blob_parts)
+    low = blob.lower()
+    superscript = bool(re.search(r"superscript|上标|\^\[", low))
+    if re.search(r"gb/t\s*7714|gbt7714|国家标准", low):
+        return "gbt7714", superscript
+    if re.search(r"\bapa\s*7|\bapa7\b|\bapa\b", low):
+        return "apa7", False
+    if re.search(r"\bvancouver\b|温哥华", low):
+        return "vancouver", superscript
+    if re.search(r"\bnature\b", low):
+        return "nature", superscript
+    if re.search(r"\bieee\b", low):
+        return "ieee", False
+    if re.search(r"\bbibtex\b|\.bib\b", low) and "gbt" not in low:
+        return "bibtex", False
+    return "gbt7714", superscript
 
 
 def _scan_manuscript_citations(text: str) -> Dict[str, Any]:
@@ -980,11 +1024,16 @@ def parse_and_dedup(input_dir: Path, style: str, out_dir: Path) -> Dict[str, Any
             if yi < 1800 or yi > 2027:
                 suspicious_meta.append({"key": e["key"], "issue": f"Implausible publication year: {yi}"})
 
+    detected_style, detected_superscript = _detect_requested_style(input_dir)
+    resolved_style = detected_style if style == "auto" else style
+
     payload = {
         "raw_count": len(raw_entries),
         "canonical_count": len(canonical),
         "dedup_merges": len(dedup_log),
-        "style": style,
+        "style": resolved_style,
+        "detected_style": detected_style,
+        "detected_superscript": detected_superscript,
         "parsed_files": parsed_files,
         "manuscript_citation_scans": manuscript_scans,
         "contract_keys_hint": contract_keys,
@@ -1001,6 +1050,7 @@ def parse_and_dedup(input_dir: Path, style: str, out_dir: Path) -> Dict[str, Any
     digest_lines = [
         "# Reference Library Compact Digest",
         f"- Raw entries: {len(raw_entries)} -> Canonical entries: {len(canonical)} (Merged: {len(dedup_log)})",
+        f"- Style: resolved=`{resolved_style}` (detected from task/case: `{detected_style}`, superscript=`{detected_superscript}`)",
         f"- Parsed files: {', '.join(f'{x['file']} ({x['format']}:{x['entries']})' for x in parsed_files) or 'none'}",
     ]
     if contract_keys:
@@ -1049,6 +1099,8 @@ def parse_and_dedup(input_dir: Path, style: str, out_dir: Path) -> Dict[str, Any
         "review_candidates": len(review_candidates),
         "missing_metadata_entries": len(missing_meta),
         "suspicious_metadata": len(suspicious_meta),
+        "detected_style": detected_style,
+        "detected_superscript": detected_superscript,
         "digest_path": str(out_dir / "library_digest.md"),
     }
 
@@ -1088,6 +1140,9 @@ def sync_and_verify(
     warnings: List[str] = []
 
     lib = json.loads(library_path.read_text(encoding="utf-8"))
+    if style == "auto":
+        style = lib.get("detected_style") or lib.get("style") or "gbt7714"
+        superscript = superscript or bool(lib.get("detected_superscript", False))
     entries = lib.get("entries") or []
     key_to_entry: Dict[str, Dict[str, Any]] = {}
     orig_num_to_entry: Dict[int, Dict[str, Any]] = {}
@@ -1224,11 +1279,48 @@ def sync_and_verify(
     if uncited:
         warnings.append(f"{len(uncited)} library entry(ies) not cited in manuscript: {uncited[:15]}")
 
+    # Claim-level paragraph-end citation-dump check (>=3 sentences, >=4 refs dumped only at final sentence)
+    cite_group_re = re.compile(r"\^?\[(\d+(?:\s*[,，\-–—]\s*\d+)*)\]|\(([^()]+,\s*(?:19|20)\d{2}[a-z]?(?:;\s*[^()]+,\s*(?:19|20)\d{2}[a-z]?)*)\)")
+    for p_idx, para in enumerate(re.split(r"\r?\n\s*\r?\n", synced_body.strip()), start=1):
+        p_clean = para.strip()
+        if not p_clean or p_clean.startswith("#"):
+            continue
+        sents = [s.strip() for s in re.split(r"(?<=[.!?。！？])\s+", p_clean) if s.strip()]
+        if len(sents) < 3:
+            continue
+        earlier_cites = sum(len(cite_group_re.findall(s)) for s in sents[:-1])
+        last_matches = cite_group_re.findall(sents[-1])
+        last_count = 0
+        for m_num, m_ay in last_matches:
+            if m_num:
+                last_count += len(_expand_numeric_list(m_num))
+            elif m_ay:
+                last_count += len([x for x in m_ay.split(";") if x.strip()])
+        if earlier_cites == 0 and last_count >= 4:
+            warnings.append(f"Paragraph {p_idx} places {last_count} citations solely at its final sentence with zero claim-level citations in earlier sentences.")
+
     # Re-attach synchronized bibliography if manuscript had a References heading
     if ref_heading is not None and bib_lines:
         synced_full = synced_body.rstrip() + "\n\n" + ref_heading.strip() + "\n\n" + "\n".join(bib_lines) + "\n"
     else:
         synced_full = synced_body
+
+    # Structured change_records from unified diff
+    diff_lines = list(difflib.unified_diff(
+        full_text.splitlines(), synced_full.splitlines(),
+        fromfile="a/manuscript", tofile="b/manuscript_synced", n=1, lineterm="",
+    ))
+    change_records: List[Dict[str, Any]] = []
+    for dln in diff_lines:
+        m_h = re.match(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", dln)
+        if m_h:
+            change_records.append({
+                "action": "citation_sync_and_renumber",
+                "orig_line": int(m_h.group(1)),
+                "new_line": int(m_h.group(3)),
+            })
+    if renumber_map:
+        change_records.append({"action": "orig_to_new_number_map", "map": renumber_map})
 
     out_manuscript.parent.mkdir(parents=True, exist_ok=True)
     out_manuscript.write_text(synced_full, encoding="utf-8")
@@ -1266,6 +1358,7 @@ def sync_and_verify(
         "uncited_library_keys": uncited,
         "numbering_map": key_to_num,
         "orig_to_new_number_map": renumber_map,
+        "change_records": change_records[:40],
         "checked_contract_keys": sorted(contract_keys),
         "error_count": len(errors),
         "warning_count": len(warnings),
@@ -1279,13 +1372,13 @@ def sync_and_verify(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Universal reference parser, deduplicator, formatter, and citation sync engine (v2).")
+    parser = argparse.ArgumentParser(description="Universal reference parser, deduplicator, formatter, and citation sync engine (v3).")
     parser.add_argument("--mode", required=True, choices=["parse-dedup", "sync-and-verify"])
     parser.add_argument("--input-dir", default=None)
     parser.add_argument("--out-dir", default=None)
     parser.add_argument("--library", default=None)
     parser.add_argument("--manuscript", default=None)
-    parser.add_argument("--style", default="gbt7714", choices=["gbt7714", "apa7", "ieee", "nature", "bibtex"])
+    parser.add_argument("--style", default="auto", choices=["auto", "gbt7714", "apa7", "ieee", "nature", "vancouver", "bibtex"])
     parser.add_argument("--superscript", action="store_true", help="Format numeric in-text citations as ^[1,2]")
     parser.add_argument("--no-sync-numeric", action="store_true", help="Disable auto-remapping of existing [N] markers")
     parser.add_argument("--no-sync-author-year", action="store_true", help="Disable auto-remapping of existing (Author, Year) markers")
