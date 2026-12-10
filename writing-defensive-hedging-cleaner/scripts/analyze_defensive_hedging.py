@@ -43,22 +43,28 @@ REPORTED_LIMIT_RE = re.compile(
 
 STRAWMAN_RE = re.compile(
     r"(?:applicable\s+to\s+all\s+(?:cases|situations|populations)|universal(?:ly)?\s+valid|"
-    r"under\s+all\s+circumstances|适用于所有情况|在任何条件下均成立|放之四海而皆准)",
+    r"cannot\s+be\s+generalized\s+to\s+every|does\s+not\s+establish\s+universal|"
+    r"under\s+all\s+circumstances|适用于所有情况|在任何条件下均成立|放之四海而皆准|"
+    r"不能推广到所有(?:人群|场景|病例|情况)|并非适用于全部)",
     re.IGNORECASE,
 )
 UNGROUNDED_SPECULATION_RE = re.compile(
     r"(?:other\s+unmeasured\s+(?:confounders?|factors?)|unknown\s+confounding|potential\s+hidden\s+biases?|"
+    r"unmeasured\s+(?:lifestyle|socioeconomic|genetic|environmental)\s+confounders?|"
     r"cannot\s+rule\s+out\s+(?:numerous|other)\s+unknown|it\s+cannot\s+be\s+ruled\s+out\s+that|"
-    r"可能还存在(?:许多|其他)?未(?:测|知|报告)(?:混杂)?因素|可能受到未测量因素的影响|仍不排除诸多未知偏倚|"
-    r"尚不能完全排除|不可避免地存在一定偏差)",
+    r"可能还存在(?:许多|其他)?未(?:测|知|报告)(?:混杂)?因素|可能受到(?:未记录的)?(?:饮食|生活习惯|心理|环境|社会经济)[^，。]{0,15}(?:干扰|影响)|"
+    r"可能受到未测量因素的影响|仍不排除诸多未知偏倚|尚不能完全排除|不可避免地存在一定偏差)",
     re.IGNORECASE,
 )
 TIMID_STACK_RE = re.compile(
     r"(?:must\s+be\s+interpreted\s+with\s+extreme\s+caution|remains\s+entirely\s+uncertain\s+whether|"
-    r"may\s+potentially\s+suggest\s+a\s+possible|extremely\s+preliminary\s+and\s+speculative|"
+    r"may\s+potentially\s+suggest\s+a\s+possible|may\s+possibly\s+suggest|might\s+potentially\s+indicate|"
+    r"extremely\s+preliminary\s+and\s+speculative|might\s+merely\s+reflect\s+chance|could\s+simply\s+be\s+an\s+artifact|"
+    r"far\s+from\s+conclusive|tentative\s+at\s+best|should\s+be\s+viewed\s+with\s+considerable\s+skepticism|"
     r"merely\s+exploratory|should\s+not\s+be\s+overinterpreted|cannot\s+draw\s+any\s+firm\s+conclusions|"
     r"尽管本研究[^。]{0,40}但仍需(?:高度)?谨慎|尚不足以得出(?:任何)?确切结论|"
-    r"尚完全不能确定是否|极度谨慎看待|或许有可能提示某种初步趋势|结果高度存疑|仅供参考)",
+    r"尚完全不能确定是否|极度谨慎看待|或许有可能提示某种初步趋势|结果高度存疑|仅供参考|"
+    r"仅仅是偶然|可能是假阳性|不具代表性|可能或许|在一定程度上可能略微)",
     re.IGNORECASE,
 )
 NEUTRAL_FRAMING_RE = re.compile(
@@ -110,6 +116,12 @@ def _extract_contract_keys(case_data: Dict[str, Any]) -> List[str]:
         for k in ("properties", "fields"):
             if isinstance(oc.get(k), dict):
                 keys.update(oc[k].keys())
+        if isinstance(oc.get("fields"), list):
+            for it in oc["fields"]:
+                if isinstance(it, str):
+                    keys.add(it)
+                elif isinstance(it, dict) and isinstance(it.get("name"), str):
+                    keys.add(it["name"])
     elif isinstance(oc, list):
         for it in oc:
             if isinstance(it, str):
@@ -159,13 +171,19 @@ def _collect_inputs(input_dir: Path) -> Dict[str, Any]:
     if isinstance(case_data.get("locked_sections"), list):
         locked_texts.extend(str(x) for x in case_data["locked_sections"] if str(x).strip())
 
+    non_inst_candidates: List[Tuple[str, str]] = []
     for p in files:
-        if p.name.lower() in ("case.json", "task.md"):
+        if p.name.lower() == "case.json":
             continue
         rel = str(p.relative_to(input_dir))
         loaded_files.append(rel)
         source_hashes[rel] = _sha256(p)
         low = p.name.lower()
+        if p.name.lower() == "task.md" or any(w in low for w in ("output-contract", "output-requirements", "task-instruction")):
+            txt = _read_text_any(p).strip()
+            if txt:
+                instructions_text += ("\n\n" if instructions_text else "") + txt
+            continue
         if p.suffix.lower() == ".json":
             try:
                 obj = json.loads(p.read_text(encoding="utf-8", errors="replace"))
@@ -188,12 +206,18 @@ def _collect_inputs(input_dir: Path) -> Dict[str, Any]:
             txt = _read_text_any(p).strip()
             if not txt:
                 continue
-            if any(w in low for w in ("record", "fact", "data", "protocol", "note", "记录", "材料")):
-                records_text += ("\n\n" if records_text else "") + txt
+            if any(w in low for w in ("draft", "manuscript", "discussion", "paper", "原稿", "讨论", "正文")):
+                draft_text += ("\n\n" if draft_text else "") + txt
             elif any(w in low for w in ("edit", "instruct", "req", "scope", "contract", "编辑", "要求")):
                 instructions_text += ("\n\n" if instructions_text else "") + txt
+            elif any(w in low for w in ("record", "fact", "data", "protocol", "note", "study_record", "记录", "材料")):
+                records_text += ("\n\n" if records_text else "") + txt
             else:
+                non_inst_candidates.append((rel, txt))
                 draft_text += ("\n\n" if draft_text else "") + txt
+
+    if not draft_text.strip() and non_inst_candidates:
+        draft_text = max(non_inst_candidates, key=lambda x: len(x[1]))[1]
 
     return {
         "case_data": case_data,

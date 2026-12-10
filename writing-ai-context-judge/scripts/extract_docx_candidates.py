@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-extract_docx_candidates.py — Extracts Word (.docx) paragraphs, yellow-highlighted
-candidate spans (<w:highlight w:val="yellow"/> or yellow <w:shd>), candidate IDs,
-and adjacent/section context for ai-53cb5f80.
+extract_docx_candidates.py (v4) — Extracts Word (.docx) body & table paragraphs,
+yellow-highlighted candidate spans (<w:highlight w:val="yellow"/> or yellow <w:shd>),
+candidate IDs, adjacent context, multi-bucket distant_context_anchors (Methods, Results,
+Discussion, Limitations, Ethics, Theory), and common/ output contract excerpt for ai-53cb5f80.
 
 Pure Python 3.8+ stdlib. Writes:
   - candidates_index.json
@@ -18,7 +19,7 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 
 CAND_ID_RE = re.compile(r"\b([CEP]\d{2}-\d+)\b")
@@ -28,11 +29,14 @@ PROT_EVID_RE = re.compile(r"\b(?:observational|correlation|not\s+significant|how
 DEFECT_CUE_RE = re.compile(r"\b(?:it\s+is\s+worth\s+noting|notably|moreover|should\s+be\s+adopted|must\s+implement)\b|(?:值得注意的是|值得强调的是|不仅[^，。]{1,20}而且|应当立即|必须推广|管理处方)", re.IGNORECASE)
 YELLOW_VALS = {"yellow", "ffff00", "fff000", "ffeb3b", "lightyellow"}
 
-
-DISTANT_SEC_RE = re.compile(
-    r"(?:method|result|limitation|discussion|ethic|theory|proposition|方法|结果|讨论|局限|伦理|理论|命题)",
-    re.IGNORECASE,
-)
+DISTANT_BUCKETS: List[Tuple[str, re.Pattern]] = [
+    ("methods", re.compile(r"(?:method|design|protocol|方法|实验|样本)", re.IGNORECASE)),
+    ("results", re.compile(r"(?:result|finding|outcome|结果|发现|实测)", re.IGNORECASE)),
+    ("discussion", re.compile(r"(?:discussion|implication|讨论|推论|管理)", re.IGNORECASE)),
+    ("limitations", re.compile(r"(?:limitation|caveat|bias|局限|不足|限制)", re.IGNORECASE)),
+    ("ethics", re.compile(r"(?:ethic|consent|privacy|irb|伦理|知情|隐私)", re.IGNORECASE)),
+    ("theory_proposition", re.compile(r"(?:theory|framework|proposition|hypothesis|理论|框架|命题|假设)", re.IGNORECASE)),
+]
 
 
 def _sha256(path: Path) -> str:
@@ -65,6 +69,7 @@ def _parse_docx(docx_path: Path) -> List[Dict[str, Any]]:
     with zipfile.ZipFile(docx_path, "r") as zf:
         root = ET.fromstring(zf.read("word/document.xml"))
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    tbl_para_ids = {id(p) for p in root.findall(".//w:body//w:tbl//w:p", ns)}
     sec = "Document"
     for p_idx, p_el in enumerate(root.findall(".//w:body//w:p", ns), 1):
         parts: List[str] = []
@@ -93,6 +98,7 @@ def _parse_docx(docx_path: Path) -> List[Dict[str, Any]]:
         paras.append({
             "para_index": p_idx,
             "para_id": f"P{p_idx:03d}",
+            "in_table": id(p_el) in tbl_para_ids,
             "section": sec,
             "text": full_txt,
             "highlighted_spans": [h for h in highlights if h],
@@ -120,6 +126,14 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     case_path = next((p for p in files if p.name.lower() in ("input.json", "case.json")), None)
     case_data = json.loads(case_path.read_text(encoding="utf-8", errors="replace")) if case_path else {}
 
+    contract_excerpts: List[str] = []
+    for p in files:
+        if p.name.lower() in ("task-instruction.txt", "output-requirements.md"):
+            txt = p.read_text(encoding="utf-8", errors="replace").strip()
+            if txt:
+                contract_excerpts.append(f"[{p.name}] {re.sub(r'\\s+', ' ', txt)[:350]}")
+    output_contract_excerpt = " | ".join(contract_excerpts)
+
     all_paras: List[Dict[str, Any]] = []
     source_hashes: Dict[str, str] = {}
     docx_files = [p for p in files if p.suffix.lower() == ".docx"]
@@ -127,7 +141,6 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         source_hashes[dp.name] = _sha256(dp)
         all_paras.extend(_parse_docx(dp))
 
-    # Candidate inventory from explicit JSON candidates list OR highlighted/tagged paragraphs
     explicit_cands = case_data.get("candidates") or []
     for p in files:
         if p.suffix.lower() == ".json" and p != case_path:
@@ -151,16 +164,23 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
             if not cid or cid in seen_cids:
                 continue
             seen_cids.add(cid)
-            snippet = str(item.get("text") or item.get("expression") or item.get("excerpt") or "")
-            # Prefer highlighted paragraph match over unhighlighted summary/table mentions
-            matches = [i for i, p in enumerate(all_paras) if cid in p["text"] or (snippet and snippet[:30] in p["text"])]
-            matched_idx = max(matches, key=lambda idx_p: (1 if all_paras[idx_p]["highlighted_spans"] else 0, len(all_paras[idx_p]["text"])), default=None)
+            snippet = re.sub(r"\s+", " ", str(item.get("text") or item.get("expression") or item.get("excerpt") or "")).strip()
+            matches = [
+                i for i, p in enumerate(all_paras)
+                if cid in p["text"] or (snippet and snippet[:30].lower() in p["text"].lower())
+            ]
+            matched_idx = max(
+                matches,
+                key=lambda idx_p: (1 if all_paras[idx_p]["highlighted_spans"] else 0, 0 if all_paras[idx_p]["in_table"] else 1, len(all_paras[idx_p]["text"])),
+                default=None,
+            )
             ctx_prev = all_paras[matched_idx - 1]["text"] if (matched_idx is not None and matched_idx > 0) else ""
             ctx_cur = all_paras[matched_idx]["text"] if matched_idx is not None else snippet
             ctx_next = all_paras[matched_idx + 1]["text"] if (matched_idx is not None and matched_idx + 1 < len(all_paras)) else ""
             candidates.append({
                 "candidate_id": cid,
                 "section": all_paras[matched_idx]["section"] if matched_idx is not None else str(item.get("section") or ""),
+                "in_table": all_paras[matched_idx]["in_table"] if matched_idx is not None else False,
                 "highlighted_span": snippet or (all_paras[matched_idx]["highlighted_spans"][0] if (matched_idx is not None and all_paras[matched_idx]["highlighted_spans"]) else ""),
                 "paragraph_text": ctx_cur,
                 "prev_paragraph": ctx_prev,
@@ -168,7 +188,6 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                 "protection_cues": _protection_cues(ctx_cur),
             })
     else:
-        # Deduplicate inline candidate IDs cleanly: prefer paragraphs with highlighted_spans
         best_by_cid: Dict[str, int] = {}
         for i, p in enumerate(all_paras):
             for cid in p["inline_candidate_ids"]:
@@ -176,7 +195,9 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                     best_by_cid[cid] = i
                 else:
                     prev_p = all_paras[best_by_cid[cid]]
-                    if (1 if p["highlighted_spans"] else 0, len(p["text"])) > (1 if prev_p["highlighted_spans"] else 0, len(prev_p["text"])):
+                    cur_score = (1 if p["highlighted_spans"] else 0, 0 if p["in_table"] else 1, len(p["text"]))
+                    prev_score = (1 if prev_p["highlighted_spans"] else 0, 0 if prev_p["in_table"] else 1, len(prev_p["text"]))
+                    if cur_score > prev_score:
                         best_by_cid[cid] = i
         chosen_by_idx: Dict[int, str] = {idx_p: cid for cid, idx_p in best_by_cid.items()}
 
@@ -193,6 +214,7 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
             candidates.append({
                 "candidate_id": cid,
                 "section": p["section"],
+                "in_table": p["in_table"],
                 "highlighted_span": " | ".join(p["highlighted_spans"]) if p["highlighted_spans"] else p["text"][:140],
                 "paragraph_text": p["text"],
                 "prev_paragraph": all_paras[i - 1]["text"] if i > 0 else "",
@@ -200,20 +222,30 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                 "protection_cues": _protection_cues(p["text"]),
             })
 
-    # Extract up to 12 distant context anchors across Methods/Results/Limitations/Ethics/Theory sections
+    # Multi-bucket distant anchor sampling (up to 3 per bucket, max 18 total -> always covers late Limitations/Ethics!)
+    bucket_counts: Dict[str, int] = {b: 0 for b, _ in DISTANT_BUCKETS}
     distant_anchors: List[Dict[str, str]] = []
+    seen_anchor_pids = set()
     for p in all_paras:
-        if DISTANT_SEC_RE.search(p["section"]) or DISTANT_SEC_RE.search(p["text"][:40]):
-            distant_anchors.append({
-                "para_id": p["para_id"],
-                "section": p["section"],
-                "excerpt": p["text"][:180],
-            })
-            if len(distant_anchors) >= 12:
+        if p["para_id"] in seen_anchor_pids:
+            continue
+        for bname, rx in DISTANT_BUCKETS:
+            if bucket_counts[bname] < 3 and (rx.search(p["section"]) or rx.search(p["text"][:50])):
+                bucket_counts[bname] += 1
+                seen_anchor_pids.add(p["para_id"])
+                distant_anchors.append({
+                    "bucket": bname,
+                    "para_id": p["para_id"],
+                    "section": p["section"],
+                    "excerpt": p["text"][:180],
+                })
                 break
+        if len(distant_anchors) >= 18:
+            break
 
     index_payload = {
         "case_id": case_data.get("case_id") or case_data.get("id") or "",
+        "output_contract_excerpt": output_contract_excerpt,
         "docx_files": [dp.name for dp in docx_files],
         "source_hashes": source_hashes,
         "total_paragraphs": len(all_paras),
@@ -225,22 +257,23 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     }
     (out_dir / "candidates_index.json").write_text(json.dumps(index_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # Compact <= 3 KB digest
     lines = [
         f"# AI Context Judgment Digest (`case_id={index_payload['case_id']}`)",
         f"- **DOCX**: {index_payload['docx_files']} | **Paragraphs**: {len(all_paras)} | **Candidates**: {len(candidates)}",
         f"- **Exact candidate IDs**: `{index_payload['candidate_ids']}`",
         "- **Rule**: Output ONLY `应修改` or `应保留` per ID; DO NOT rewrite draft or invent extra IDs.",
-        "\n## Candidates Preview",
     ]
+    if output_contract_excerpt:
+        lines.append(f"- **Contract Excerpt**: {output_contract_excerpt[:300]}")
+    lines.append("\n## Candidates Preview")
     for c in candidates[:15]:
         lines.append(
-            f"- `{c['candidate_id']}` [{c['section']}] prot={c['protection_cues']} | hl=`{c['highlighted_span'][:80]}`"
+            f"- `{c['candidate_id']}` [{c['section']}] prot={c['protection_cues']} | hl=`{c['highlighted_span'][:75]}`"
         )
     if distant_anchors:
-        lines.append("\n## Distant Section Anchors (Methods/Results/Limitations/Ethics/Theory)")
-        for a in distant_anchors[:6]:
-            lines.append(f"- `{a['para_id']}` [{a['section']}]: {a['excerpt'][:95]}")
+        lines.append("\n## Multi-Bucket Distant Anchors")
+        for a in distant_anchors[:10]:
+            lines.append(f"- `{a['para_id']}` [{a['bucket']}/{a['section']}]: {a['excerpt'][:80]}")
 
     digest = "\n".join(lines) + "\n"
     if len(digest.encode("utf-8")) > 2900:
@@ -253,12 +286,13 @@ def extract_candidates(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "candidate_ids": index_payload["candidate_ids"],
         "source_hashes": source_hashes,
         "distant_anchor_count": len(distant_anchors),
+        "distant_buckets": sorted({a["bucket"] for a in distant_anchors}),
         "digest_path": str(out_dir / "judge_digest.md"),
     }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Extract highlighted DOCX candidates & context.")
+    parser = argparse.ArgumentParser(description="Extract highlighted DOCX candidates & multi-bucket context (v4).")
     parser.add_argument("--input-dir", required=True)
     parser.add_argument("--out-dir", required=True)
     args = parser.parse_args()

@@ -1,13 +1,12 @@
-# Fidelity-Preserving AI Passage Rewriter (`writing-ai-fidelity-rewriter`)
+# Fidelity-Preserving AI Passage Rewriter (`ai-e194e609` v4)
 
-Surgical drop-in rewriting Skill with deterministic research-state & provenance locking for **Bohrium Playground · 2026-12 Academic Efficiency Challenge** (`ai-e194e609`).
+Surgical, semantic-locking AI-passage rewriting and verification skill for **Bohrium Playground · `ai-e194e609` (科研写作｜保真改写：AI 特征如何改得更好)**.
 
-## Usage & Verification
-Pure Python 3.8+ standard library (zero external dependencies, text-only repository):
-```bash
-python3 scripts/extract_rewrite_targets.py --input-dir /input --out-dir /app/work/rewrite
-python3 scripts/verify_fidelity_rewrites.py \
-  --index /app/work/rewrite/targets_index.json \
-  --result /app/output/result.json
-```
-Self-test: `PYTHONDONTWRITEBYTECODE=1 python3 examples/self_test.py`
+## Key v4 Improvements
+- **Eliminates false-positive verification traps**: Separates substantive quantitative measurements (`93.5%`, decimals, unit values) from enumerated AI list markers (`1) ... 2) ...`) and refines planned→completed falsification detection so legitimate structural de-AI rewrites are never falsely blocked.
+- **Full `.docx` body + table extraction & contract awareness**: Scans both body and table paragraphs (preferring highlighted body targets) plus `common/task-instruction.txt` and `common/output-requirements.md`.
+- **Expanded citation & AI-bloat detection**: Locks multi-author English and Chinese citations (`(Smith & Lee, 2020; Chen et al., 2021a)`, `（张三等，2020）`) and flags residual AI-bloat wrappers as non-blocking warnings.
+- **Zero-dependency self-test**: `python3 examples/self_test.py`
+
+## License
+MIT License.
