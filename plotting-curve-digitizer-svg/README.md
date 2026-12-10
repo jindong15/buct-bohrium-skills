@@ -1,8 +1,15 @@
-# plotting-curve-digitizer-svg (`challenge-c429b75d`)
+# plotting-curve-digitizer-svg (v2)
 
-Recovers numerical series from PNG/JPG line or bar plot images using `meta.json` calibration and redraws a true editable vector `figure.svg` + `data.csv` (`series,x,y`).
+Harbor Skill for **S05｜曲线图片的数据恢复与可编辑重绘** (`challenge-c429b75d`).
 
-## Usage
+## CLI Usage
 ```bash
-python3 scripts/digitize.py <image.png|jpg> <meta.json> <output_dir>
+python3 digitize.py <image_path> <meta.json> <output_dir>
 ```
+
+## Structure
+- `digitize.py` & `scripts/digitize.py` — Multi-schema calibration (`linear`, `log10`, `box_height_ratio`), curve-crossing & thin-bar extractor, pure-vector `figure.svg` redrawer, and `result.json` writer.
+- `scripts/inspect_case.py` — Harbor `/input` case & metadata inspector.
+- `scripts/validate_output.py` — Validates `data.csv`, pure-vector `figure.svg` (zero `<image>`), and `result.json`.
+- `references/digitization-calibration-rules.md` — Calibration formulas and series separation rules.
+- `examples/self_test.py` — 3-chart verification suite (open-spine linear curves, `log10` curve, and `box_height_ratio` vertical bars).
