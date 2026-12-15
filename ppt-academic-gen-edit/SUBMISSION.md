@@ -1,16 +1,16 @@
-# SUBMISSION — ppt-academic-gen-edit (`ppt-6ad93034`)
+# SUBMISSION — ppt-academic-gen-edit (`ppt-6ad93034`, v2)
 
 ## 好任务
-本 Skill 面向「学术 PPT 生成与编辑」赛题，解决科研人员将论文/实验材料转化为学术汇报或对已有草稿做定向修订时的五类痛点：整段摘要硬塞进文本框、数字与图表引用脱离论文擅自编造、模板母版与字号风格被覆盖、局部改一页连带改坏其余页面且无前后对比与回退线索、演讲备注直接复制正文要点且缺失真实渲染自查。适用从论文新建汇报或按模板对现有 `.pptx` 做局域迭代，明确不处理与汇报无关的底层算法重训练，也不替代科研绘图数据拟合。
+本 Skill 面向「学术 PPT 生成与编辑」任务：解决科研汇报制作与多轮修改中的核心痛点——论文正文硬塞进页面、图号/数据凭印象编造、图表图片嵌入被拉伸或越界、局部改页破坏母版和未改动页、多轮修改缺乏逐页 diff 与回退定位，以及演讲备注直接照抄页面要点。
 
 ## 好作品
-Skill 由入口规范、源码契约解析、PPTX 构建/局域编辑与确定性校验闭环组成：
-1. **`SKILL.md`**：锁定“先读源材料与母版→零编造图号与指标→增量改页留痕→讲稿非复读→真实导出渲染或诚实报缺”流程；
-2. **`scripts/inspect_presentation_case.py`**：纯标准库（可选配合 `PyMuPDF`、`python-pptx`）解析论文文本/PDF、提取全量 `Figure`/`Table` 注册表、模板版式列表及原始起始 `.pptx` 逐页快照，输出 `/app/work/ppt/source_registry.json`；
-3. **`scripts/edit_and_verify_deck.py`**：支持依据 `slide_plan.json` 从模板生成或对已有 `.pptx` 做保留母版的定向编辑（优先 `python-pptx`，缺省环境提供标准库合法 OOXML 回退），输出逐页前后对比与回退说明 `slide_diff.json`，并自动拦截未在论文出现的虚假图号、过密要点、与正文高度雷同的演讲备注及 `output_contract` 缺项，尝试调用 `soffice` 渲染 PDF 并诚实记录工具缺失。
+在 v1 溯源拦截与逐页差分留痕的基础上，v2 重点补强了四大工程能力：
+1. **全源探查与媒体解包（`scripts/inspect_presentation_case.py`）**：支持 `pymupdf`/`pypdf`/`pdftotext` 多级 PDF 正文抽取，自动解析模板 `.pptx` 主题字体/版式及既有草稿 `.pptx` 逐页内容与内嵌图片（解包至 `extracted_media/`），并登记 `/input/` 独立附图尺寸与合法 `Figure`/`Table` 白名单。
+2. **外科手术改页 + 双栏等比配图（`scripts/edit_and_verify_deck.py`）**：编辑模式下严格跳过 `action: "keep"` 未改动页以保护原稿；在新建或编辑图文页时自动采用左右双栏（要点 50% + 等比锁框图片 47% + 12 pt 图注），开启 `word_wrap` 并继承模板主题字体与可读字号层级，同时写入独立口语化 `notesSlide` 演讲备注。
+3. **OOXML 几何与内容双层审计 + PDF/PNG 导出校验**：在阻止编造 `Figure`/`Table` 引用、照抄备注（`Jaccard > 0.88`）和要点超载之外，新增 OOXML 级画布越界检查、字号底线检查（`>= 12 pt`）与图片纵横比畸变检查（`<= 5%`），并自动尝试 `soffice` + `pdftoppm`/`pymupdf` 渲染 PDF 与逐页 PNG 预览，工具缺失时如实记录至 `uncertainty`。
 
 ## 好效果
-通过 `examples/self_test.py` 在临时目录构造带真实 OOXML 起始文稿、注册图表清单（`Fig. 1`、`Table 1`）与 `output_contract` 的端到端测试：
-1. 正向测试验证了 2 页保留 + 第 2 页局域更新的合法 `.pptx` 生成、非空 `slide_diff.json`（准确标注 `unchanged` 与 `modified`）、独立口语化备注与契约全项通过（`passed: true`, `error_count: 0`）；
-2. 负向拦截测试验证了当某页引用论文不存在的 `Fig. 9` 或演讲备注复制幻灯片要点（相似度 > 0.88）时，`edit_and_verify_deck.py` 均准确报错拦截（exit code `1`）。
-仅报告本地自测验证，隐藏测试集实际得分以平台 Harbor 评测为准。
+通过 `examples/self_test.py` 在临时沙盒完成本地实测（不依赖网络）：
+- 正向用例（基于 `starting_deck.pptx` 保留第 1 页、外科手术修改第 2 页并等比嵌入 `Fig. 1` 图片与独立演讲备注）：`verify_and_emit` 全部通过（`passed: true`, `error_count: 0`, `embedded_picture_count: 1`），`slide_diff.json` 准确标记第 1 页 `unchanged`、第 2 页 `modified`；
+- 负向用例：精准拦截编造的 `Fig. 9` 引用与照抄页面要点的 `speaker_notes`。
+以上仅报告本地自测验证结果，正式得分以平台 Harbor 固定案例评测为准。

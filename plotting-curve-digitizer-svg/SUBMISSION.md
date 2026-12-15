@@ -1,18 +1,21 @@
-# SUBMISSION — plotting-curve-digitizer-svg (`challenge-c429b75d`, v2)
+# SUBMISSION — plotting-curve-digitizer-svg (`challenge-c429b75d`, v3)
 
 ## 好任务
 本 Skill 面向「S05｜曲线图片的数据恢复与可编辑重绘」任务：在历史论文或报告仅存 PNG/JPG 曲线图/竖棒图而原始数据与作图工程文件丢失时，结合 `meta.json` 给定坐标刻度、轴类型（线性轴、`log10` 对数轴、按坐标框高度比例）与系列配色信息，恢复图面可辨认的 `(series, x, y)` 数据表，并重绘文字和数据图元均真实可编辑的纯矢量 `figure.svg`。明确不将其扩展为自然风景照、概念插画或复杂工程图矢量化，也不宣称恢复结果等同于丢失的原始仪器测量记录。
 
 ## 好作品
-相比 v1，v2 对真实测试容器接口与视觉抽取管线做了四项关键重构：
-1. **Harbor 全路径与多元 `meta.json` 兼容**：根路径提供 `digitize.py` 入口兼容 `digitize.py <图片> <meta.json> <输出目录>` 直接调用；同时自动读取 `/input/case.json` 填充 `case_id` 与 `output_contract`；`_normalize_meta` 统一支持平铺范围、嵌套 `x_axis`/`y_axis`/`axes`、`x_ticks`/`y_ticks` 自动定标、中英文与 Matplotlib `tab:` 配色名以及三种纵轴模式（`linear`/`log10`/`box_height_ratio`）。
-2. **开/闭坐标框鲁棒定标**：基于最长中性暗灰连通线段检测左右/底/顶脊线（可容忍曲线穿轴断点），天然适配缺顶边和缺右边的双脊线（open 2-spine）论文附图，避免硬编码默认边距导致标定漂移。
-3. **RGB+HSV 最近邻分类与交叉追踪**：对彩色系列自动屏蔽中性灰黑网格线/坐标文字，采用逐列质心速度延续追踪处理多曲线交叉，并支持 `1–2 px` 极细竖棒/离散柱状图检测及可选 `--debug-overlay` 叠加点自查图。
-4. **纯矢量 `figure.svg` 与确定性门禁**：仅生成语义化 `<polyline>`/`<rect>`（附 `data-series` 属性）与可编辑 `<text>`（标题、轴标签、刻度与图例），零 `<image>` 位图嵌入；`scripts/validate_output.py` 在交付前自动核查 `data.csv`、SVG XML 与 `result.json` 契约。
+在 v2 的 Harbor 根入口与多 schema 解析基础上，v3 针对真实科研绘图中的五大高频失真场景完成了核心算法升级：
+1. **网格线免疫脊线检测 + 刻度像素最小二乘标定**：在坐标框检测阶段优先选取最外侧深色脊线（避免将图内灰黑网格线误判为坐标轴），并自动扫描底/左脊线外侧与内侧刻度短线，与 `x_ticks`/`y_ticks` 做最小二乘拟合（自动消化 Matplotlib 默认 5% 留白内缩刻度与 FTIR 等降序反转横轴如 `4000 -> 400`）。
+2. **图内图例框与灰色网格线自动屏蔽**：无需 `meta.json` 显式给出 `legend_box`，自动识别图内独立矩形图例边框（允许曲线局部穿框断点）与水平/垂直灰色网格线并加入屏蔽区，防止图例色段和网格线污染曲线（尤其是黑色曲线）抽取。
+3. **两阶段自适应经验色标定**：以 `meta.json` 颜色（支持 hex/RGB/中英文/`tab:` 及系列名色词推断）为初始色相种子，先采样图内有效像素估计每条曲线的真实经验中位数 RGB/HSV，再按自适应距离做多系列分离与交叉速度追踪，并过滤孤立单列毛刺。
+4. **密集细竖棒分离 + 纯矢量 `figure.svg` 与量化诊断**：竖棒检测采用 `gap <= 1` 列聚类与纵向连续性筛选，避免相邻窄峰合并；输出严格零 `<image>` 嵌入的纯矢量 `<polyline>`/`<rect>` + 可编辑 `<text>`，并在 `result.json` 输出 `calibration`、`auto_legend_boxes` 与逐系列 `series_diagnostics` 供 Agent 定量复查与 `--plot-box`/`--exclude-rect` 微调。
 
 ## 好效果
-通过升级后的 `examples/self_test.py` 在临时沙盒构建三类独立合成验证图完成实测（不依赖网络）：
-1. **双曲线开放双脊线图（线性轴 + 中文配色名 `"红"`/`"蓝"` + `x_ticks`/`y_ticks` + 图内图例屏蔽）**：两曲线恢复均方绝对误差均小于 `2.0`，精确避开内嵌图例框污染；
-2. **对数纵轴单曲线图（嵌套 `x_axis`/`y_axis` + `y_scale: "log10"`，横跨 `1` 至 `1000`）**：恢复值相对真实指数曲线的最大相对误差低于 `15%`；
-3. **按坐标框高度比例竖棒图（`y_scale: "box_height_ratio"` + `1-2 px` 细竖棒）**：4 根竖棒位置与高度比例误差小于 `0.03`，输出纯矢量 `<rect data-series=...>` 与零 `<image>` 通过 `validate_output.py`（`passed: true`, `error_count: 0`）。
-以上仅报告本地合成样例脚本验证结果，隐藏评测集实测得分以平台 Harbor 评测为准。
+通过升级后的 6 场景 `examples/self_test.py` 在临时沙盒完成零网络本地实测，全部通过且满足 `validate_output.py`（`passed: true`, `error_count: 0`）：
+1. **带 5% 内缩刻度 + 未声明图内图例框 + 非标红蓝双曲线交叉图**：自动命中 `tick_fit` 双轴标定并识别出图例屏蔽框，两曲线恢复 MAE 均 `< 1.5`；
+2. **强灰色网格线 + 黑色/绿色双曲线图**：准确锁定外侧脊线并屏蔽灰色网格线，黑/绿曲线恢复 MAE 均 `< 0.4`；
+3. **反转横轴 FTIR 光谱（`4000 -> 400 cm⁻¹`）**：保持降序坐标方向，主吸收谷位置与深度准确还原；
+4. **嵌套 `x_axis`/`y_axis` 对数纵轴（`1..1000`）**：最大相对误差 `< 15%`；
+5. **含双峰近邻（间距 4 px）的 `box_height_ratio` 细竖棒图**：5 根竖棒无合并完整恢复，位置误差 `< 0.15`、高度比例误差 `< 0.03`；
+6. **负向安全测试**：向 `figure.svg` 注入非法 `<image>` 后被 `validate_output.py` 精确拦截。
+以上仅报告本地合成样例实测结果，正式成绩以平台 Harbor 评测为准。

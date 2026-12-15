@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """
 audit_series.py — Audits multi-figure visual style & asset consistency for
-plotting-g01-series-asset-style-unify (challenge-c6011c12):
+plotting-g01-series-asset-style-unify (challenge-c6011c12, v2):
   1. Verifies output images/SVGs exist & match source orientation.
-  2. Parses SVG XML cleanly and checks cross-figure font-family & palette coherence.
-  3. Validates style_config.json, asset_mapping.json, and /app/output/result.json
-     against output_contract.
+  2. Parses SVG XML cleanly and checks cross-figure font-family, palette coherence & <defs> reuse.
+  3. Checks raster PNG/JPG background & accent-color consistency vs Anchor Figure (when PIL available).
+  4. Checks exact node/object count parity in asset_mapping & series_manifest.
+  5. Validates style_config.json, asset_mapping.json, and /app/output/result.json against output_contract.
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import math
 import re
 import struct
 import xml.etree.ElementTree as ET
@@ -49,6 +52,34 @@ def _raster_dims(path: Path) -> Optional[Tuple[int, int]]:
     return None
 
 
+def _raster_bg_profile(path: Path) -> Optional[Tuple[float, float, float]]:
+    """Sample border pixels to estimate figure canvas background RGB (catches dark/cream drift across a series)."""
+    if importlib.util.find_spec("PIL") is None:
+        return None
+    try:
+        from PIL import Image  # type: ignore
+
+        im = Image.open(path).convert("RGB")
+        px = im.load()
+        w, h = im.size
+        samples: List[Tuple[int, int, int]] = []
+        for x in range(0, w, max(1, w // 25)):
+            samples.append(px[x, 2])
+            samples.append(px[x, max(0, h - 3)])
+        for y in range(0, h, max(1, h // 25)):
+            samples.append(px[2, y])
+            samples.append(px[max(0, w - 3), y])
+        if not samples:
+            return None
+        return (
+            sum(c[0] for c in samples) / len(samples),
+            sum(c[1] for c in samples) / len(samples),
+            sum(c[2] for c in samples) / len(samples),
+        )
+    except Exception:
+        return None
+
+
 def _svg_metrics(path: Path) -> Dict[str, Any]:
     txt = path.read_text(encoding="utf-8", errors="replace")
     root = ET.fromstring(txt)
@@ -61,7 +92,11 @@ def _svg_metrics(path: Path) -> Dict[str, Any]:
     except ValueError:
         dims = None
     fonts = set()
+    has_defs = False
     for elem in root.iter():
+        tag = elem.tag.split("}")[-1].lower()
+        if tag == "defs":
+            has_defs = True
         ff = elem.attrib.get("font-family")
         if ff:
             fonts.add(ff.split(",")[0].strip().strip("\"'").lower())
@@ -72,6 +107,7 @@ def _svg_metrics(path: Path) -> Dict[str, Any]:
         "fonts": sorted(fonts),
         "colors": sorted(colors),
         "has_embedded_raster": has_image,
+        "has_defs": has_defs,
     }
 
 
@@ -124,7 +160,6 @@ def audit_series(
     if "per_figure_manifest" not in mapping_cfg:
         errors.append("asset_mapping is missing per_figure_manifest.")
 
-    # Audit SVG consistency & figure orientation parity
     expected_pal = {str(v).lower() for v in (style_cfg.get("palette") or {}).values() if isinstance(v, str) and v.startswith("#")}
     expected_font = str((style_cfg.get("typography") or {}).get("font_family") or "").split(",")[0].strip().strip("\"'").lower()
 
@@ -133,7 +168,6 @@ def audit_series(
     if not svg_files and not png_files:
         errors.append("No unified figure files (.svg/.png/.jpg) found in output directory.")
 
-    svg_font_sets: List[List[str]] = []
     for sp in svg_files:
         try:
             sm = _svg_metrics(sp)
@@ -142,13 +176,27 @@ def audit_series(
             continue
         if sm["has_embedded_raster"]:
             warnings.append(f"SVG {sp.name} contains embedded <image> raster element.")
-        svg_font_sets.append(sm["fonts"])
         if expected_font and sm["fonts"] and expected_font not in sm["fonts"]:
             errors.append(f"Font mismatch in {sp.name}: expected {expected_font!r}, found {sm['fonts']}")
         if expected_pal and sm["colors"] and not any(c in expected_pal for c in sm["colors"]):
             errors.append(f"Palette mismatch in {sp.name}: none of SVG colors {sm['colors']} match style_config palette {sorted(expected_pal)}")
 
-    # Check per-figure contract orientations if declared
+    # Check raster background color parity across series (catches off-style outlier figure)
+    bg_profiles: List[Tuple[str, Tuple[float, float, float]]] = []
+    for pp in png_files:
+        prof = _raster_bg_profile(pp)
+        if prof is not None:
+            bg_profiles.append((pp.name, prof))
+    if len(bg_profiles) >= 2:
+        anchor_name, anchor_bg = bg_profiles[0]
+        for fname, bg in bg_profiles[1:]:
+            dist = math.sqrt(sum((a - b) ** 2 for a, b in zip(anchor_bg, bg)))
+            if dist > 45.0:
+                warnings.append(
+                    f"Raster background tone drift on {fname} vs anchor {anchor_name}: "
+                    f"RGB delta={dist:.1f} (> 45; check style consistency)."
+                )
+
     for fig in brief.get("figures") or []:
         exp_orient = str(fig.get("orientation") or "").lower()
         for key in ("output_png", "output_svg"):
@@ -157,6 +205,7 @@ def audit_series(
                 continue
             p = output_dir / fn
             if not p.is_file():
+                errors.append(f"Declared figure deliverable missing: {fn}")
                 continue
             dims = _svg_metrics(p)["dimensions"] if p.suffix.lower() == ".svg" else _raster_dims(p)
             if dims:

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import extract_constraints  # noqa: E402
+import optimize_plans  # noqa: E402
 import verify_feasible_plans  # noqa: E402
 
 
@@ -43,6 +44,21 @@ def test_feasible_3_plans_and_guards() -> None:
 
         cm = extract_constraints.extract_constraints(inp, work)
         assert len(cm["parameters"]) == 3
+
+        # Verify deterministic Pareto skeleton generator produces 3 feasible verified plans!
+        skel = optimize_plans.generate_candidate_skeletons(cm)
+        assert skel["status"] == "feasible" and len(skel["candidate_plans"]) == 3
+        skel_res = {
+            "case_id": "opt-test-01",
+            "result": {
+                "recommended_plan_id": skel["recommended_plan_id"],
+                "candidate_plans": skel["candidate_plans"],
+                "safety_and_expert_signoffs": ["Confirm solvent boiling point"],
+                "prospective_disclaimer": skel["prospective_disclaimer"],
+            },
+            "status": "success",
+        }
+        assert verify_feasible_plans.verify_plans(cm, skel_res)["passed"]
 
         def _make_plan(vid: str, n_runs: int, temp: float, strat: str) -> dict:
             hrs = n_runs * 1.5

@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import inspect_case  # noqa: E402
 import build_style_registry  # noqa: E402
+import render_series_svg  # noqa: E402
 import audit_series  # noqa: E402
 
 
@@ -80,8 +81,38 @@ def test_series_unification() -> None:
         (out / "style_config.json").write_text(json.dumps(style_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         (out / "asset_mapping.json").write_text(json.dumps(mapping_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
+        # Render modular <defs> SVGs via render_series_svg.py + matching PNG previews
+        series_spec = {
+            "figures": [
+                {
+                    "figure_id": "fig1",
+                    "title": "Synthesis Overview",
+                    "orientation": "landscape",
+                    "output_svg": "fig1.svg",
+                    "nodes": [{"id": "N1", "label": "Catalyst", "icon": "hexagon", "count": 2}, {"id": "N2", "label": "Reactor", "icon": "flask"}],
+                    "edges": [{"source": "N1", "target": "N2"}],
+                },
+                {
+                    "figure_id": "fig2",
+                    "title": "Kinetic Mechanism",
+                    "orientation": "landscape",
+                    "output_svg": "fig2.svg",
+                    "nodes": [{"id": "N1", "label": "Feed", "icon": "circle"}, {"id": "N2", "label": "Product", "icon": "diamond"}],
+                    "edges": [{"source": "N1", "target": "N2"}],
+                },
+                {
+                    "figure_id": "fig3",
+                    "title": "Portrait Summary",
+                    "orientation": "portrait",
+                    "output_svg": "fig3.svg",
+                    "nodes": [{"id": "N1", "label": "Stage 1", "icon": "pill"}, {"id": "N2", "label": "Stage 2", "icon": "box"}],
+                    "edges": [{"source": "N1", "target": "N2"}],
+                },
+            ]
+        }
+        rrep = render_series_svg.render_series(series_spec, style_cfg, out)
+        assert rrep["count"] == 3
         for fid, w, h in (("fig1", 800, 500), ("fig2", 800, 500), ("fig3", 500, 760)):
-            _make_svg(out / f"{fid}.svg", w, h, color="#1D4ED8", font="Arial, sans-serif")
             _make_png(out / f"{fid}.png", w, h)
 
         good_res = {

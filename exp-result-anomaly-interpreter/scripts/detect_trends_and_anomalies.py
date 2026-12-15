@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-detect_trends_and_anomalies.py — Deterministic statistical trend & anomaly detector
-+ 5-part evidence-bound result validator for exp-result-anomaly-interpreter
-(challenge-8354c69a).
+detect_trends_and_anomalies.py — Deterministic statistical trend, grouped-factor
+comparison, & anomaly detector + 5-part evidence-bound result validator for
+exp-result-anomaly-interpreter (challenge-8354c69a, v2).
 """
 
 from __future__ import annotations
@@ -68,27 +68,92 @@ def _robust_outliers(items: List[Tuple[str, float]], metric_name: str, source_lo
         "n": len(vals),
         "mean": round(mean, 6),
         "sd": round(sd, 6),
+        "cv_pct": round(100.0 * sd / abs(mean), 3) if abs(mean) > 1e-12 else None,
         "median": round(med, 6),
         "iqr": round(iqr, 6),
         "anomalies": anomalies,
     }
 
 
+def _grouped_summaries(rows: List[List[str]], src_label: str) -> List[Dict[str, Any]]:
+    """Compute per-group mean/SD/median/CV across low-cardinality categorical columns (e.g., estimator, split, treatment)."""
+    if len(rows) < 4:
+        return []
+    headers = rows[0]
+    data = rows[1:]
+    cat_cols: List[int] = []
+    num_cols: List[int] = []
+    for ci, _ in enumerate(headers):
+        num_cnt = 0
+        non_empty: List[str] = []
+        for r in data:
+            if ci < len(r) and r[ci].strip():
+                non_empty.append(r[ci].strip())
+                try:
+                    fv = float(r[ci].strip())
+                    if math.isfinite(fv):
+                        num_cnt += 1
+                except ValueError:
+                    pass
+        if not non_empty:
+            continue
+        if num_cnt >= len(non_empty) * 0.8:
+            num_cols.append(ci)
+        elif 2 <= len(set(non_empty)) <= min(12, max(2, len(non_empty) // 2)):
+            cat_cols.append(ci)
+
+    out: List[Dict[str, Any]] = []
+    for gc in cat_cols[:2]:
+        gname = str(headers[gc] or f"col_{gc}")
+        for nc in num_cols[:6]:
+            mname = str(headers[nc] or f"col_{nc}")
+            groups: Dict[str, List[float]] = {}
+            for r in data:
+                if gc < len(r) and nc < len(r):
+                    k = r[gc].strip()
+                    try:
+                        fv = float(r[nc].strip())
+                        if k and math.isfinite(fv):
+                            groups.setdefault(k, []).append(fv)
+                    except ValueError:
+                        pass
+            if len(groups) >= 2:
+                gstats = {}
+                for k, vs in sorted(groups.items()):
+                    mn = sum(vs) / len(vs)
+                    sd = math.sqrt(sum((v - mn) ** 2 for v in vs) / max(1, len(vs) - 1)) if len(vs) > 1 else 0.0
+                    gstats[k] = {
+                        "n": len(vs),
+                        "mean": round(mn, 6),
+                        "sd": round(sd, 6),
+                        "median": round(_median(vs), 6),
+                        "min": round(min(vs), 6),
+                        "max": round(max(vs), 6),
+                    }
+                out.append({"source": src_label, "group_by": gname, "metric": mname, "groups": gstats})
+    return out
+
+
 def analyze_inventory(inv: Dict[str, Any]) -> Dict[str, Any]:
     findings: List[Dict[str, Any]] = []
+    grouped_trends: List[Dict[str, Any]] = []
 
-    # 1. Cross-trace population outliers (e.g., 197 bending traces max peak / saturation / missing)
     traces = inv.get("raw_traces") or []
     if len(traces) >= 4:
         col_keys = list((traces[0].get("numeric_summary") or {}).keys())
         for ck in col_keys:
             peak_items: List[Tuple[str, float]] = []
+            min_items: List[Tuple[str, float]] = []
             for t in traces:
                 ns = (t.get("numeric_summary") or {}).get(ck)
                 if ns and ns.get("max") is not None:
                     peak_items.append((t["file"], float(ns["max"])))
+                if ns and ns.get("min") is not None:
+                    min_items.append((t["file"], float(ns["min"])))
             if peak_items:
                 findings.append(_robust_outliers(peak_items, f"{ck}.max", "raw_traces_population"))
+            if min_items:
+                findings.append(_robust_outliers(min_items, f"{ck}.min", "raw_traces_population"))
         for t in traces:
             if t.get("missing_cells", 0) > 0:
                 findings.append(
@@ -108,8 +173,8 @@ def analyze_inventory(inv: Dict[str, Any]) -> Dict[str, Any]:
                         }
                     )
 
-    # 2. Workbook sheets & CSV tables numeric columns
     def _scan_rows(rows: List[List[str]], src_label: str) -> None:
+        grouped_trends.extend(_grouped_summaries(rows, src_label))
         if len(rows) < 5:
             return
         headers = rows[0]
@@ -126,9 +191,7 @@ def analyze_inventory(inv: Dict[str, Any]) -> Dict[str, Any]:
                     rec_id = f"row_{r_idx}:{row[0]}" if row and row[0] else f"row_{r_idx}"
                     items.append((rec_id, fv))
             if len(items) >= 4:
-                res = _robust_outliers(items, str(h or f"col_{col_i}"), src_label)
-                if res["anomalies"] or len(items) >= 4:
-                    findings.append(res)
+                findings.append(_robust_outliers(items, str(h or f"col_{col_i}"), src_label))
 
     for wb in inv.get("workbooks") or []:
         for sname, rows in (wb.get("sheets") or {}).items():
@@ -143,6 +206,7 @@ def analyze_inventory(inv: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "case_id": inv.get("case_id") or "",
         "metric_summaries": [{k: v for k, v in f.items() if k != "anomalies"} for f in findings],
+        "grouped_trends": grouped_trends,
         "detected_anomalies": all_anomalies,
         "anomaly_count": len(all_anomalies),
     }

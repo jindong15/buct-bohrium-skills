@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-extract_constraints.py — Stdlib-only (+ optional pymupdf) constraint, finite-domain,
-and resource/price/booking extractor for exp-param-constrained-opt (challenge-ec02b694).
+extract_constraints.py — Stdlib-only (+ optional pymupdf/pypdf/pdftotext)
+constraint, finite-domain, and resource/price/booking extractor for
+exp-param-constrained-opt (challenge-ec02b694, v2).
 """
 
 from __future__ import annotations
@@ -10,6 +11,8 @@ import argparse
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -31,6 +34,31 @@ def _extract_contract_keys(case_data: Dict[str, Any]) -> List[str]:
         for x in oc:
             keys.add(x["name"] if isinstance(x, dict) and "name" in x else str(x))
     return sorted(keys)
+
+
+def _read_pdf_text(path: Path) -> str:
+    if importlib.util.find_spec("fitz") is not None:
+        try:
+            import fitz  # type: ignore
+
+            doc = fitz.open(str(path))
+            return "\n".join(pg.get_text("text") for pg in doc)
+        except Exception:
+            pass
+    for mod in ("pypdf", "PyPDF2"):
+        if importlib.util.find_spec(mod) is not None:
+            try:
+                m = __import__(mod)
+                reader = m.PdfReader(str(path))
+                return "\n".join((pg.extract_text() or "") for pg in reader.pages)
+            except Exception:
+                pass
+    pdftotext = shutil.which("pdftotext")
+    if pdftotext:
+        proc = subprocess.run([pdftotext, str(path), "-"], capture_output=True, text=True, timeout=60)
+        if proc.returncode == 0:
+            return proc.stdout
+    return ""
 
 
 def _read_xlsx_tables_stdlib(path: Path) -> Dict[str, List[List[str]]]:
@@ -101,28 +129,30 @@ def extract_constraints(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     task_md = task_path.read_text(encoding="utf-8", errors="replace") if task_path.is_file() else ""
 
     source_docs: List[Dict[str, Any]] = []
+    extra_contracts: List[Dict[str, Any]] = []
     for p in sorted(input_dir.rglob("*")):
-        if not p.is_file():
+        if not p.is_file() or p.name in {"case.json", "input.json", "task.md"}:
             continue
         rel = str(p.relative_to(input_dir))
         ext = p.suffix.lower()
         if ext in {".md", ".txt", ".csv", ".tsv"}:
-            source_docs.append({"file": rel, "excerpt": p.read_text(encoding="utf-8", errors="replace")[:8000]})
+            source_docs.append({"file": rel, "excerpt": p.read_text(encoding="utf-8", errors="replace")[:10000]})
+        elif ext == ".json":
+            try:
+                jobj = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                extra_contracts.append({"file": rel, "data": jobj})
+                source_docs.append({"file": rel, "excerpt": json.dumps(jobj, ensure_ascii=False)[:8000]})
+            except Exception as exc:
+                source_docs.append({"file": rel, "error": str(exc)})
         elif ext == ".xlsx":
             try:
                 tables = _read_xlsx_tables_stdlib(p)
-                source_docs.append({"file": rel, "sheets": {k: v[:40] for k, v in tables.items()}})
+                source_docs.append({"file": rel, "sheets": {k: v[:60] for k, v in tables.items()}})
             except Exception as exc:
                 source_docs.append({"file": rel, "error": str(exc)})
-        elif ext == ".pdf" and importlib.util.find_spec("fitz") is not None:
-            try:
-                import fitz  # type: ignore
-
-                doc = fitz.open(str(p))
-                txt = "\n".join(pg.get_text("text") for pg in doc)
-                source_docs.append({"file": rel, "excerpt": txt[:8000]})
-            except Exception as exc:
-                source_docs.append({"file": rel, "error": str(exc)})
+        elif ext == ".pdf":
+            txt = _read_pdf_text(p)
+            source_docs.append({"file": rel, "char_count": len(txt), "excerpt": txt[:12000]})
 
     pricing = case_data.get("pricing") or case_data.get("resource_contract") or case_data.get("costs") or {}
     budgets = case_data.get("budgets") or case_data.get("limits") or {
@@ -137,10 +167,11 @@ def extract_constraints(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "coupled_constraints": case_data.get("coupled_constraints") or case_data.get("constraints") or [],
         "pricing": pricing,
         "budgets": budgets,
+        "extra_contracts": extra_contracts,
         "output_contract": case_data.get("output_contract") or {},
         "contract_keys": _extract_contract_keys(case_data),
         "source_docs": source_docs,
-        "task_md_excerpt": task_md[:3000],
+        "task_md_excerpt": task_md[:3500],
     }
 
     (out_dir / "constraint_model.json").write_text(json.dumps(model, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -149,6 +180,7 @@ def extract_constraints(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         f"- Required Candidate Versions: `{model['required_candidate_versions']}`",
         f"- Parameters ({len(model['parameters'])}): {[p['name'] for p in model['parameters']]}",
         f"- Budgets: `{model['budgets']}` | Pricing: `{model['pricing']}`",
+        f"- Extra JSON contracts: {[c['file'] for c in extra_contracts]}",
         f"- Contract Keys: `{model['contract_keys']}`",
         f"- Source Docs Loaded: {[d['file'] for d in source_docs]}",
     ]
@@ -162,7 +194,7 @@ def main() -> int:
     parser.add_argument("--out-dir", default="/app/work/opt")
     args = parser.parse_args()
     m = extract_constraints(Path(args.input_dir), Path(args.out_dir))
-    print(f"Extracted constraint_model case_id={m['case_id']!r} params={len(m['parameters'])}")
+    print(f"Extracted constraint_model case_id={m['case_id']!r} params={len(m['parameters'])} docs={len(m['source_docs'])}")
     return 0
 
 

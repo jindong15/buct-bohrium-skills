@@ -1,15 +1,16 @@
-# SUBMISSION — ppt-template-layout-adapt (`ppt-710fbc72`)
+# SUBMISSION — ppt-template-layout-adapt (`ppt-710fbc72`, v2)
 
 ## 好任务
-本 Skill 面向「学术 PPT 模板与格式适配」赛题，重点解决模板套用中的“半截工程”和隐性崩版问题：例如前两页套用母版而后面仍混用旧字体、为塞进长段文字把字号压到不可读、强行拉伸图表破坏纵横比、文本框越界裁切以及导出缺失校验。适用将科研汇报套入固定学术模板并做全册逐页一致性核查，明确不替代科研数据分析本身。
+本 Skill 面向「学术 PPT 模板与格式适配」任务：解决科研汇报适配组织模板时最常见的五类失败——仅套用封面与前三页导致后半册版式脱节、从 PDF 论文或既有草稿 PPT 迁入内容时丢图/丢备注、图表图片被拉伸变形、文本框溢出后把字号压到不可读（`< 12 pt`），以及缺少可独立复核的页级证据映射与导出渲染校验。
 
 ## 好作品
-1. **`SKILL.md`**：建立“模板结构解析→逐页母版映射与等比图表约束→全册 OOXML 底层审计→导出校验”4 步工作流；
-2. **`scripts/inspect_template.py`**：纯标准库读取 `.pptx` OOXML 结构，精确提取模板画幅尺寸（EMU）、主题主副字体（`majorFont`/`minorFont`）、主题调色板及全部 `slideLayout` 占位框坐标，生成 `/app/work/ppt/template_profile.json`；
-3. **`scripts/adapt_and_audit_deck.py`**：套用模板尺寸、字体与布局生成可编辑 `.pptx`，并直接扫描输出 `.pptx` 压缩包内每一页 `slide*.xml` 与 `rels`，硬校验四项指标：`slideLayout` 继承关系、任意形状越界溢出、小于 `12 pt` 压扁字号或跨页字体飘移、以及 `ppt/media/*` 原图真实像素比与渲染框长宽比偏差（`> 5%` 即拦截），同时校验 `result.json` 契约并诚实记录渲染工具可用状态。
+v2 对前后端管线进行了全面补齐：
+1. **全源探查（`scripts/inspect_template.py`）**：同时解析目标模板 `.pptx`（版心 EMU、主题中英文字体与配色、`slideLayout` 与占位符坐标）、原始草稿 `.pptx`（逐页文本、演讲备注与自动解包至 `extracted_media/` 的内嵌图片）、原始 `.pdf` 论文正文（支持 `pymupdf`/`pypdf`/`pdftotext` 多级回退）及独立附图尺寸，并建立论文 `Figure`/`Table` 合法引用白名单与 `slide_limit`/`output_contract` 约束清单。
+2. **模板继承 + 等比配图 + 备注写入（`scripts/adapt_and_audit_deck.py`）**：在 `python-pptx` 下真正保留目标模板母版与 `slideLayout` 继承关系；为图文页自动规划左右双栏（左侧要点 50%、右侧等比锁框图片 47% + 12 pt 图注，纵横比畸变 `< 1%`），全册统一主题字体、开启 `word_wrap` 与字号层级（标题 24–28 pt / 正文 15–18 pt），并将独立口语化 `speaker_notes` 写入每页 `notesSlide`（同时提供无依赖 OOXML 回退）。
+3. **OOXML 批量一致性与溯源审计**：直接解包产出的 `.pptx` 校验全册 `1..N` 页的 `slideLayout` 关系、形状/图片版心越界、`>= 12 pt` 字号底线、跨页标题字体一致性、图片纵横比畸变 `<= 5%`、演讲备注非照抄要点以及 `Figure`/`Table` 零编造；同时尝试调用 `soffice` + `pdftoppm`/`pymupdf` 导出 PDF 与逐页 PNG 预览并如实记录环境限制。
 
 ## 好效果
-通过 `examples/self_test.py` 在临时沙盒构造模板与 3 页科研汇报完成实测：
-1. 正向全册审计验证：`inspect_template.py` 正确识别模板字体 `"Calibri"` 与 16:9 画幅，生成的 3 页 `.pptx` 全部绑定 `slideLayout1.xml`、字号 `>= 18 pt`、零越界、`output_contract` 一次通过（`passed: true`, `error_count: 0`）；
-2. 负向故障注入验证：当在 `.pptx` 中注入超界文本框、压扁至 `9 pt` 的小字、跨页混用不一致字体或纵横比被拉伸 2 倍的 PNG 图时，`audit_pptx_ooxml` 精确捕捉全部 4 类版式违规并返回报错（`passed: false`）。
-仅报告本地自测验证，隐藏测试集实际表现以平台 Harbor 评测为准。
+通过 `examples/self_test.py` 在临时沙盒完成正向与负向全项实测（不依赖网络）：
+- 正向用例（3 页模板适配 + `4:1` 宽图等比双栏嵌入 + 独立演讲备注 + `Fig. 1` 溯源）：输出 `adapted_presentation.pptx` 完整通过 OOXML 审计（`passed: true`, `error_count: 0`, `slides_with_notes: 3`, `embedded_picture_count: 1`, `title_fonts: ["Calibri"]`）；
+- 负向用例：精准拦截画布越界、`9 pt` 压缩字号、跨页字体混用（`Times New Roman`）、`4:1` 图片挤入 `1:1` 拉伸变形、编造 `Fig. 9` 以及演讲备注照抄要点。
+以上仅报告本地自测验证结果，正式得分以平台 Harbor 固定案例评测为准。

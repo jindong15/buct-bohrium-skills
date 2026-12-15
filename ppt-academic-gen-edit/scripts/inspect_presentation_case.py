@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-inspect_presentation_case.py — Pure stdlib (+ optional pymupdf, python-pptx)
-harbor input inspector for ppt-academic-gen-edit (ppt-6ad93034).
+inspect_presentation_case.py — Pure stdlib (+ optional pymupdf, pypdf, python-pptx)
+harbor input inspector for ppt-academic-gen-edit (ppt-6ad93034, v2).
 
 Extracts:
   - /input/case.json (case_id, audience, slide_limit, output_contract)
   - task.md & environment/resources.yaml (non-secret tools/models)
-  - Paper / text / PDF blocks + verbatim Figure/Table IDs & numeric metrics
-  - Template .pptx masters/layouts & starting deck per-slide before-snapshot
+  - Paper / text / PDF blocks (pymupdf -> pypdf -> pdftotext) + verbatim Figure/Table IDs
+  - Template .pptx theme fonts/masters/layouts & starting deck per-slide before-snapshot + extracted media
+  - Standalone input images (.png/.jpg) with natural pixel dimensions
 Outputs /app/work/ppt/source_registry.json and /app/work/ppt/case_digest.md.
 """
 
@@ -18,6 +19,9 @@ import hashlib
 import importlib.util
 import json
 import re
+import shutil
+import struct
+import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -37,6 +41,29 @@ def _sha256(path: Path) -> str:
         for ch in iter(lambda: fh.read(65536), b""):
             h.update(ch)
     return h.hexdigest()
+
+
+def _img_dims(data: bytes) -> Optional[Tuple[int, int]]:
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+        return struct.unpack(">II", data[16:24])
+    if data[:2] == b"\xff\xd8":
+        idx = 2
+        while idx + 9 < len(data):
+            if data[idx] != 0xFF:
+                idx += 1
+                continue
+            m = data[idx + 1]
+            if m in (0xC0, 0xC1, 0xC2, 0xC3):
+                h, w = struct.unpack(">HH", data[idx + 5 : idx + 9])
+                return (w, h)
+            if m in (0xD8, 0xD9) or (0xD0 <= m <= 0xD7):
+                idx += 2
+                continue
+            seg_len = struct.unpack(">H", data[idx + 2 : idx + 4])[0]
+            if seg_len < 2:
+                break
+            idx += 2 + seg_len
+    return None
 
 
 def _extract_contract_keys(case_data: Dict[str, Any]) -> List[str]:
@@ -88,7 +115,7 @@ def _find_resources_yaml(input_dir: Path) -> Optional[Path]:
     return None
 
 
-def _inspect_pptx_file(pptx_path: Path) -> Dict[str, Any]:
+def _inspect_pptx_file(pptx_path: Path, media_out_dir: Optional[Path] = None) -> Dict[str, Any]:
     info: Dict[str, Any] = {
         "file": pptx_path.name,
         "path": str(pptx_path),
@@ -96,7 +123,32 @@ def _inspect_pptx_file(pptx_path: Path) -> Dict[str, Any]:
         "layouts": [],
         "slides": [],
         "slide_size": None,
+        "theme_fonts": {},
+        "extracted_media": [],
     }
+    ns_a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+    ns_p = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+    try:
+        with zipfile.ZipFile(pptx_path, "r") as zf:
+            names = zf.namelist()
+            theme_files = sorted(n for n in names if re.match(r"^ppt/theme/theme\d+\.xml$", n))
+            if theme_files:
+                tr = ET.fromstring(zf.read(theme_files[0]))
+                for tag, key in (("majorFont", "major_latin"), ("minorFont", "minor_latin")):
+                    node = tr.find(f".//{ns_a}{tag}/{ns_a}latin")
+                    if node is not None and node.attrib.get("typeface"):
+                        info["theme_fonts"][key] = node.attrib["typeface"]
+            if media_out_dir is not None:
+                for mf in sorted(n for n in names if n.startswith("ppt/media/")):
+                    if Path(mf).suffix.lower() in {".png", ".jpg", ".jpeg"}:
+                        raw = zf.read(mf)
+                        media_out_dir.mkdir(parents=True, exist_ok=True)
+                        dst = media_out_dir / f"{pptx_path.stem}_{Path(mf).name}"
+                        dst.write_bytes(raw)
+                        info["extracted_media"].append({"file": str(dst), "name": dst.name, "dimensions": _img_dims(raw)})
+    except Exception:
+        pass
+
     if importlib.util.find_spec("pptx") is not None:
         try:
             from pptx import Presentation  # type: ignore
@@ -104,9 +156,7 @@ def _inspect_pptx_file(pptx_path: Path) -> Dict[str, Any]:
             prs = Presentation(str(pptx_path))
             info["slide_size"] = {"width_emu": int(prs.slide_width), "height_emu": int(prs.slide_height)}
             for idx, lay in enumerate(prs.slide_layouts):
-                info["layouts"].append(
-                    {"index": idx, "name": lay.name, "placeholder_count": len(lay.placeholders)}
-                )
+                info["layouts"].append({"index": idx, "name": lay.name, "placeholder_count": len(lay.placeholders)})
             for s_idx, slide in enumerate(prs.slides, 1):
                 texts = [sh.text.strip() for sh in slide.shapes if getattr(sh, "has_text_frame", False) and sh.text.strip()]
                 notes = ""
@@ -126,9 +176,6 @@ def _inspect_pptx_file(pptx_path: Path) -> Dict[str, Any]:
         except Exception:
             pass
 
-    # Pure stdlib OOXML zip inspection fallback
-    ns_a = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
-    ns_p = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
     try:
         with zipfile.ZipFile(pptx_path, "r") as zf:
             names = zf.namelist()
@@ -163,13 +210,7 @@ def _inspect_pptx_file(pptx_path: Path) -> Dict[str, Any]:
                     nr = ET.fromstring(zf.read(notes_file))
                     notes_txt = "\n".join("".join(p.itertext()).strip() for p in nr.iter(f"{ns_a}p") if "".join(p.itertext()).strip())
                 info["slides"].append(
-                    {
-                        "slide_no": s_idx,
-                        "layout": "",
-                        "title": texts[0] if texts else "",
-                        "texts": texts,
-                        "notes": notes_txt,
-                    }
+                    {"slide_no": s_idx, "layout": "", "title": texts[0] if texts else "", "texts": texts, "notes": notes_txt}
                 )
             info["backend"] = "stdlib_ooxml"
     except Exception as exc:
@@ -190,6 +231,7 @@ def _read_sources(input_dir: Path) -> Tuple[List[Dict[str, Any]], List[str]]:
             if txt:
                 blocks.append({"anchor": f"S{len(blocks)+1:03d}", "file": rel, "text": txt[:25000]})
         elif ext == ".pdf":
+            extracted = False
             if importlib.util.find_spec("fitz") is not None:
                 try:
                     import fitz  # type: ignore
@@ -199,10 +241,32 @@ def _read_sources(input_dir: Path) -> Tuple[List[Dict[str, Any]], List[str]]:
                         ptxt = pg.get_text("text").strip()
                         if ptxt:
                             blocks.append({"anchor": f"S{len(blocks)+1:03d}", "file": rel, "page": pg_i, "text": ptxt[:12000]})
+                    extracted = True
                 except Exception as exc:
-                    warnings.append(f"Failed PDF extraction on {rel}: {exc}")
-            else:
-                warnings.append(f"PDF {rel} present; install/use PyMuPDF or pdftotext if unparsed.")
+                    warnings.append(f"PyMuPDF failed on {rel}: {exc}")
+            if not extracted:
+                for mod in ("pypdf", "PyPDF2"):
+                    if importlib.util.find_spec(mod) is not None:
+                        try:
+                            m = __import__(mod)
+                            reader = m.PdfReader(str(p))
+                            for pg_i, pg in enumerate(reader.pages, 1):
+                                ptxt = (pg.extract_text() or "").strip()
+                                if ptxt:
+                                    blocks.append({"anchor": f"S{len(blocks)+1:03d}", "file": rel, "page": pg_i, "text": ptxt[:12000]})
+                            extracted = True
+                            break
+                        except Exception:
+                            pass
+            if not extracted:
+                pdftotext = shutil.which("pdftotext")
+                if pdftotext:
+                    proc = subprocess.run([pdftotext, str(p), "-"], capture_output=True, text=True, timeout=60)
+                    if proc.returncode == 0 and proc.stdout.strip():
+                        blocks.append({"anchor": f"S{len(blocks)+1:03d}", "file": rel, "text": proc.stdout[:30000]})
+                        extracted = True
+            if not extracted:
+                warnings.append(f"PDF {rel} could not be parsed (no fitz/pypdf/pdftotext available).")
     return blocks, warnings
 
 
@@ -217,11 +281,9 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     resources = _sanitize_resources(res_yaml.read_text(encoding="utf-8", errors="replace")) if res_yaml else {}
 
     blocks, warnings = _read_sources(input_dir)
-    all_text = "\n".join(b["text"] for b in blocks) + "\n" + task_md
-    registered_figs = sorted(set(FIG_RE.findall(all_text) + FIG_ZH_RE.findall(all_text)))
-    registered_tabs = sorted(set(TAB_RE.findall(all_text) + TAB_ZH_RE.findall(all_text)))
+    media_dir = out_dir / "extracted_media"
+    pptx_files = [_inspect_pptx_file(p, media_out_dir=media_dir) for p in sorted(input_dir.rglob("*.pptx"))]
 
-    pptx_files = [_inspect_pptx_file(p) for p in sorted(input_dir.rglob("*.pptx"))]
     starting_deck = None
     template_deck = None
     for pd in pptx_files:
@@ -233,6 +295,23 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     if starting_deck is None and len(pptx_files) >= 1 and pptx_files[0]["slides"] and "template" not in pptx_files[0]["file"].lower():
         starting_deck = pptx_files[0]
 
+    deck_texts = []
+    if starting_deck:
+        for sl in starting_deck["slides"]:
+            deck_texts.extend(sl["texts"])
+    all_text = "\n".join(b["text"] for b in blocks) + "\n" + "\n".join(deck_texts) + "\n" + task_md
+    registered_figs = sorted(set(FIG_RE.findall(all_text) + FIG_ZH_RE.findall(all_text)))
+    registered_tabs = sorted(set(TAB_RE.findall(all_text) + TAB_ZH_RE.findall(all_text)))
+
+    available_images: List[Dict[str, Any]] = []
+    for p in sorted(input_dir.rglob("*")):
+        if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg"}:
+            available_images.append(
+                {"file": str(p), "rel_path": str(p.relative_to(input_dir)), "dimensions": _img_dims(p.read_bytes())}
+            )
+    for pd in pptx_files:
+        available_images.extend(pd.get("extracted_media") or [])
+
     registry = {
         "case_id": case_data.get("case_id") or "",
         "audience": case_data.get("audience") or case_data.get("target_audience") or "academic peer/advisor",
@@ -241,6 +320,7 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "contract_keys": _extract_contract_keys(case_data),
         "registered_figures": registered_figs,
         "registered_tables": registered_tabs,
+        "available_images": available_images,
         "template_deck": template_deck,
         "starting_deck": starting_deck,
         "source_blocks": blocks,
@@ -254,9 +334,10 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     digest_lines = [
         f"# Presentation Case Digest (`{registry['case_id']}`)",
         f"- Audience: `{registry['audience']}` | Slide limit: `{registry['slide_limit']}`",
-        f"- Registered Figures: `{registered_figs}`",
-        f"- Registered Tables: `{registered_tabs}`",
-        f"- Template: `{template_deck['file'] if template_deck else 'None'}` (layouts={len(template_deck['layouts']) if template_deck else 0})",
+        f"- Registered Figures: `{registered_figs[:25]}`",
+        f"- Registered Tables: `{registered_tabs[:25]}`",
+        f"- Available Images ({len(available_images)}): `{[Path(im['file']).name for im in available_images[:12]]}`",
+        f"- Template: `{template_deck['file'] if template_deck else 'None'}` (layouts={len(template_deck['layouts']) if template_deck else 0}, fonts={template_deck['theme_fonts'] if template_deck else {}})",
         f"- Starting Deck: `{starting_deck['file'] if starting_deck else 'None'}` (slides={len(starting_deck['slides']) if starting_deck else 0})",
         f"- Contract Keys: `{registry['contract_keys']}`",
         f"- Source Blocks: `{len(blocks)}` | Warnings: `{warnings}`",
@@ -271,7 +352,7 @@ def main() -> int:
     parser.add_argument("--out-dir", default="/app/work/ppt")
     args = parser.parse_args()
     reg = inspect_case(Path(args.input_dir), Path(args.out_dir))
-    print(f"Inspected ppt case_id={reg['case_id']!r} figs={len(reg['registered_figures'])} tabs={len(reg['registered_tables'])}")
+    print(f"Inspected ppt case_id={reg['case_id']!r} figs={len(reg['registered_figures'])} tabs={len(reg['registered_tables'])} imgs={len(reg['available_images'])}")
     return 0
 
 

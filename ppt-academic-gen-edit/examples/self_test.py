@@ -36,6 +36,9 @@ def test_surgical_edit_and_guards() -> None:
             ],
             inp / "starting_deck.pptx",
         )
+        from PIL import Image
+        fig_path = inp / "fig1_co2.png"
+        Image.new("RGB", (480, 240), (35, 110, 180)).save(fig_path)
         (inp / "paper.md").write_text(
             "## Results\nAs shown in Fig. 1 and Table 1, Faradaic efficiency reached 78.4% at -0.85 V vs RHE.\n",
             encoding="utf-8",
@@ -71,6 +74,8 @@ def test_surgical_edit_and_guards() -> None:
                     "bullets": ["Peak selectivity measured at -0.85 V vs RHE", "Metric provenance: Fig. 1 and Table 1"],
                     "speaker_notes": "Walk reviewers through current density stability before comparing control catalysts.",
                     "figure_table_refs": ["Fig. 1", "Table 1"],
+                    "figure_image": str(fig_path),
+                    "figure_caption": "Fig. 1: CO2R Faradaic efficiency vs potential.",
                     "edit_reason": "Replaced placeholder with verified Table 1/Fig. 1 values",
                 },
             ],
