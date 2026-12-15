@@ -1,58 +1,47 @@
 ---
 name: ppt-paper-to-slides
-description: Evidence-mapped, template-preserving academic presentation workflow converting scientific papers into editable .pptx decks with slide-level figure/table/metric traceability, overflow and font-size checks, non-repetitive speaker notes, rendered PDF/PNG inspection support, and deterministic Harbor output_contract verification.
+description: Converts academic papers (PDF, Markdown, JSON) plus optional .pptx templates and paper figures into claim-driven, evidence-grounded editable .pptx slide decks with verbatim Figure/Table registry verification, aspect-ratio-locked two-column figure layout, OOXML overflow/font-floor/distortion auditing, non-repetitive speaker notes, and PDF/PNG preview rendering.
 ---
 
-# Paper to Academic PPT (`ppt-c7b80f0d`)
+# Academic Paper-to-Slides Conversion (`ppt-paper-to-slides` v2)
 
-Transforms continuous scientific papers into **slide-by-slide claim-driven presentations** mapped to actual template masters/layouts, with **100% verifiable paper anchors**, **non-repetitive speaker notes**, and **editable `.pptx` + visual preview validation**.
+Transform real research manuscripts into concise, audience-calibrated, editable `.pptx` presentations where every claim, number, figure, and table citation is verified against the actual source paper and every slide passes OOXML geometry and readability checks.
 
----
+## Hard Guardrails
+1. **Read the Real Paper & Template First**: Always run `scripts/extract_paper_storyline.py` on `/input` (multi-engine PDF: `pymupdf -> pypdf -> pdftotext`, Markdown, JSON, raster images, `.pptx` templates). Never fabricate metrics, sample sizes, or Figure/Table numbers not registered in `paper_registry.json`.
+2. **Never Frame Schematics as Empirical Results**: Respect `is_schematic_not_data` tags in `paper_registry.json`; do not describe conceptual workflow diagrams as quantitative evidence.
+3. **Enforce Clean Academic Slide Layout**:
+   - Use claim-driven titles (`24–28 pt`), concise bullets (`<= 5` per slide, `15–18 pt`, `word_wrap=True`), and `12 pt` captions.
+   - When embedding a real paper figure (`figure_image`), use automatic two-column text+figure layout with aspect-ratio-locked fitting (`<= 5%` distortion) and zero canvas overflow.
+   - Write genuinely complementary `speaker_notes` (talking points, transitions, Q&A anticipations) — never copy-paste bullets (`Jaccard > 0.88` is blocked).
+4. **Render Real Previews & Validate Harbor Contract**: Attempt LibreOffice PDF + PNG preview export (`soffice -> pdftoppm/fitz`), log honestly if LibreOffice is unavailable, and verify `/app/output/result.json` contains `case_id`, `status`, `sources`, `uncertainty`, and all `output_contract` fields.
 
-## Core Operating Rules (Non-Negotiable)
+## Mandatory 3-Step Execution Workflow
 
-1. **Contract, Audience & Template First**: Read `/input/case.json`, `/input/task.md`, paper inputs, and any `.pptx` template / starting deck. Lock slide count limit, target audience, talk duration, and required `output_contract` fields.
-2. **Never Fabricate Figures, Schematics, or Numbers**: Every chart, table, and metric referenced on a slide MUST exist in `/app/work/ppt/paper_registry.json`. Never present a conceptual schematic as experimental data or modify units silently.
-3. **Preserve Provided Template Masters & Layouts**: Populate existing placeholders (`Layout` / `Master` / theme fonts & footers) rather than overwriting slide masters or shrinking text below readable thresholds (`>= 14 pt`).
-4. **Speaker Notes != Copy-Pasted Bullets**: Every slide MUST carry concise spoken delivery notes (transitions, emphasis, Q&A backup evidence) distinct from slide bullet strings.
-5. **Render & Report Honestly**: Attempt real PDF/PNG preview rendering (via LibreOffice / `pymupdf` / `pdftoppm` if installed); log missing renderers or unextracted image formulas honestly in `uncertainty` rather than fabricating previews.
-
----
-
-## Bundled Files (`SKILL_DIR` = `/skills/weekly-skill`)
-
-| File | Purpose | Dependencies |
-|---|---|---|
-| `scripts/extract_paper_storyline.py` | Extracts paper sections, problem/gap/method/results/limitations, builds verbatim Fig/Table/Metric registry, inspects `.pptx` template/starting deck placeholders, and writes compact `storyline_digest.md` (`<= 3 KB`). | Python 3.8+ stdlib (+ optional `pymupdf`, `python-pptx`) |
-| `scripts/build_and_verify_deck.py` | Builds/updates editable `.pptx` from `slide_plan.json` + template (via `python-pptx` or clean OOXML fallback), verifies Fig/Table provenance, overflow & speaker-note distinctiveness, renders PDF/PNG if tools installed, and checks `result.json`. | Python 3.8+ stdlib (+ optional `python-pptx`, `soffice`) |
-| `references/academic_ppt_spec.md` | Slide narrative arc, placeholder/density limits, evidence mapping schema, and visual QA rules. | Reference |
-| `examples/self_test.py` | Zero-dependency end-to-end test suite (paper + OOXML `.pptx` template -> registry -> build/validate `.pptx` + fabricated-figure blocking). | Python 3.8+ stdlib |
-
----
-
-## Fast 3-Step Workflow
-
-### Step 1 — Extract Storyline, Registry & Template Spec (1 call)
+### Step 1: Extract Paper Storyline, Verbatim Figure/Table Registry & Template Spec
 ```bash
-SKILL_DIR="/skills/weekly-skill"
-mkdir -p /app/work/ppt /app/output
-python3 "$SKILL_DIR/scripts/extract_paper_storyline.py" \
+python3 /skills/weekly-skill/scripts/extract_paper_storyline.py \
   --input-dir /input \
   --out-dir /app/work/ppt
 ```
-Read `/app/work/ppt/storyline_digest.md` (`<= 3 KB`) first, checking slide count, layout indices, and registered Figure/Table IDs.
+Produces `/app/work/ppt/paper_registry.json` (sections, anchors `B001..`, registered Fig/Table IDs, image assets, template layouts & theme fonts) and `/app/work/ppt/storyline_digest.md`.
 
-### Step 2 — Author Slide Plan & Initial `/app/output/result.json`
-Write `/app/work/ppt/slide_plan.json` defining each slide's `slide_no`, `layout_name`/`layout_index`, `claim_title`, concise `bullets[]` (`<= 4` short phrases, `<= 16` words each), `figure_table_refs[]`, `speaker_notes` (distinct narrative cues), and `paper_anchors[]`, plus `/app/output/result.json` (`case_id`, all `output_contract` fields, `slide_evidence_map[]`, `status`, `sources`, `uncertainty`, `change_records`).
+### Step 2: Author `/app/work/ppt/slide_plan.json` & `/app/output/result.json`
+Construct a structured slide plan citing ONLY verified `paper_anchors` and registered `figure_table_refs` (plus optional `figure_image` and `figure_caption` for two-column figure slides), with complementary `speaker_notes` on every slide.
 
-### Step 3 — Build Editable `.pptx`, Audit & Validate Contract (1 call)
+### Step 3: Build Editable `.pptx`, Audit OOXML Geometry & Render PDF/PNG Previews
 ```bash
-python3 "$SKILL_DIR/scripts/build_and_verify_deck.py" \
+python3 /skills/weekly-skill/scripts/build_and_verify_deck.py \
   --registry /app/work/ppt/paper_registry.json \
   --plan /app/work/ppt/slide_plan.json \
   --out-pptx /app/output/presentation.pptx \
   --result /app/output/result.json \
   --case /input/case.json \
-  --out-report /app/work/ppt/ppt_validation.json
+  --out-report /app/work/ppt/verify_report.json
 ```
-Fix all errors (nonexistent Figure refs, bullet overflow, duplicate speaker notes, missing contract fields) until `passed: true` and `error_count: 0`.
+Exit code `0` confirms: zero fabricated Fig/Table IDs, zero canvas overflow, zero crushed fonts (`< 12 pt`), zero image aspect distortion (`> 5%`), non-repetitive speaker notes, valid editable `.pptx`, and full Harbor `output_contract` compliance.
+
+## Resources
+- Academic deck design rules: `references/paper-to-slides-rules.md`
+- Scripts: `scripts/extract_paper_storyline.py`, `scripts/build_and_verify_deck.py`
+- End-to-end self-test: `examples/self_test.py`

@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """
-extract_paper_storyline.py — Extracts paper sections, verbatim Figure/Table/Metric
-registry, and .pptx template/starting-deck structure for Paper-to-PPT (ppt-c7b80f0d).
+extract_paper_storyline.py (v2) — Extracts paper sections, verbatim Figure/Table/Metric
+registry, embedded/attached figure assets, and .pptx template layouts/theme fonts for
+Paper-to-PPT (ppt-c7b80f0d).
 
-Pure Python 3.8+ stdlib (+ optional pymupdf, python-pptx).
-Outputs:
-  - paper_registry.json: sections, registered Fig/Table IDs, numeric claims, template spec
-  - storyline_digest.md: compact <= 3 KB summary
+Pure Python 3.8+ stdlib (+ optional pymupdf/pypdf/pdftotext, python-pptx).
 """
 
 from __future__ import annotations
@@ -15,6 +13,8 @@ import argparse
 import importlib.util
 import json
 import re
+import shutil
+import subprocess
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -32,23 +32,52 @@ def _extract_contract_keys(case_data: Dict[str, Any]) -> List[str]:
     keys: Set[str] = set()
     oc = case_data.get("output_contract")
     if isinstance(oc, dict):
-        for k in ("required_fields", "required"):
+        for k in ("required_fields", "mandatory_fields", "required"):
             if isinstance(oc.get(k), list):
-                keys.update(x for x in oc[k] if isinstance(x, str))
+                for x in oc[k]:
+                    keys.add(x["name"] if isinstance(x, dict) and "name" in x else str(x))
         for k in ("properties", "fields"):
             if isinstance(oc.get(k), dict):
                 keys.update(oc[k].keys())
     elif isinstance(oc, list):
         for it in oc:
-            if isinstance(it, str):
-                keys.add(it)
-            elif isinstance(it, dict) and isinstance(it.get("name"), str):
-                keys.add(it["name"])
+            keys.add(it["name"] if isinstance(it, dict) and "name" in it else str(it))
     return sorted(keys)
 
 
+def _extract_theme_fonts(zf: zipfile.ZipFile) -> Dict[str, str]:
+    fonts = {"major_latin": "Arial", "minor_latin": "Arial"}
+    if "ppt/theme/theme1.xml" not in zf.namelist():
+        return fonts
+    try:
+        ns = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+        root = ET.fromstring(zf.read("ppt/theme/theme1.xml"))
+        maj = root.find(f".//{ns}majorFont/{ns}latin")
+        mn = root.find(f".//{ns}minorFont/{ns}latin")
+        if maj is not None and maj.attrib.get("typeface"):
+            fonts["major_latin"] = maj.attrib["typeface"]
+        if mn is not None and mn.attrib.get("typeface"):
+            fonts["minor_latin"] = mn.attrib["typeface"]
+    except Exception:
+        pass
+    return fonts
+
+
 def _inspect_pptx_template(pptx_path: Path) -> Dict[str, Any]:
-    info: Dict[str, Any] = {"file": pptx_path.name, "path": str(pptx_path), "layouts": [], "slide_count": 0, "slide_size": None}
+    info: Dict[str, Any] = {
+        "file": pptx_path.name,
+        "path": str(pptx_path.resolve()),
+        "layouts": [],
+        "slide_count": 0,
+        "slide_size": None,
+        "theme_fonts": {"major_latin": "Arial", "minor_latin": "Arial"},
+    }
+    try:
+        with zipfile.ZipFile(pptx_path, "r") as zf:
+            info["theme_fonts"] = _extract_theme_fonts(zf)
+    except Exception:
+        pass
+
     if importlib.util.find_spec("pptx") is not None:
         try:
             from pptx import Presentation  # type: ignore
@@ -62,7 +91,6 @@ def _inspect_pptx_template(pptx_path: Path) -> Dict[str, Any]:
             return info
         except Exception:
             pass
-    # Pure stdlib OOXML inspection fallback
     try:
         with zipfile.ZipFile(pptx_path, "r") as zf:
             names = zf.namelist()
@@ -88,9 +116,71 @@ def _inspect_pptx_template(pptx_path: Path) -> Dict[str, Any]:
     return info
 
 
-def _read_text_sources(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], List[str], List[str]]:
+def _extract_pdf_pages(pdf_path: Path, rel: str, fig_out_dir: Path, warnings: List[str]) -> Tuple[List[Tuple[int, str]], List[Dict[str, Any]]]:
+    pages: List[Tuple[int, str]] = []
+    extracted_imgs: List[Dict[str, Any]] = []
+    if importlib.util.find_spec("pymupdf") is not None or importlib.util.find_spec("fitz") is not None:
+        try:
+            try:
+                import pymupdf as fitz  # type: ignore
+            except ImportError:
+                import fitz  # type: ignore
+            doc = fitz.open(str(pdf_path))
+            if doc.needs_pass:
+                warnings.append(f"Encrypted PDF cannot be extracted: {rel}")
+                doc.close()
+                return [], []
+            for pno in range(len(doc)):
+                pg = doc[pno]
+                txt = pg.get_text("text").strip()
+                if len(txt) < 25:
+                    warnings.append(f"PDF p.{pno + 1} ({rel}) has low text density; likely scanned.")
+                pages.append((pno + 1, txt))
+                for img_idx, im in enumerate(pg.get_images(full=True)[:4], 1):
+                    try:
+                        xref = im[0]
+                        base = doc.extract_image(xref)
+                        if base and base.get("width", 0) >= 180 and base.get("height", 0) >= 120:
+                            fig_out_dir.mkdir(parents=True, exist_ok=True)
+                            ext = base.get("ext", "png")
+                            out_img = fig_out_dir / f"{pdf_path.stem}_p{pno+1}_img{img_idx}.{ext}"
+                            out_img.write_bytes(base["image"])
+                            extracted_imgs.append({"file": out_img.name, "path": str(out_img.resolve()), "source_pdf": rel, "page": pno + 1, "width": base["width"], "height": base["height"]})
+                    except Exception:
+                        pass
+            doc.close()
+            return pages, extracted_imgs
+        except Exception as exc:
+            warnings.append(f"pymupdf failed on {rel}: {exc}")
+
+    for mod in ("pypdf", "PyPDF2"):
+        if importlib.util.find_spec(mod) is not None:
+            try:
+                m = __import__(mod)
+                reader = m.PdfReader(str(pdf_path))
+                for pno, pg in enumerate(reader.pages, 1):
+                    pages.append((pno, (pg.extract_text() or "").strip()))
+                return pages, []
+            except Exception as exc:
+                warnings.append(f"{mod} failed on {rel}: {exc}")
+
+    pdftotext = shutil.which("pdftotext")
+    if pdftotext:
+        proc = subprocess.run([pdftotext, str(pdf_path), "-"], capture_output=True, text=True, check=False)
+        if proc.returncode == 0 and proc.stdout.strip():
+            for pno, chunk in enumerate(proc.stdout.split("\x0c"), 1):
+                if chunk.strip():
+                    pages.append((pno, chunk.strip()))
+            return pages, []
+
+    warnings.append(f"No PDF backend (pymupdf/pypdf/pdftotext) available for {rel}.")
+    return [], []
+
+
+def _read_text_sources(input_dir: Path, case_data: Dict[str, Any], out_dir: Path) -> Tuple[List[Dict[str, Any]], List[str], List[Dict[str, Any]], List[str]]:
     blocks: List[Dict[str, Any]] = []
     source_files: List[str] = []
+    image_assets: List[Dict[str, Any]] = []
     warnings: List[str] = []
     files = sorted(p for p in input_dir.rglob("*") if p.is_file())
 
@@ -106,10 +196,13 @@ def _read_text_sources(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List
 
     for p in files:
         low = p.name.lower()
-        if low in ("case.json", "task.md") or p.suffix.lower() in (".pptx", ".png", ".jpg", ".jpeg"):
-            continue
-        rel = str(p.relative_to(input_dir))
         sfx = p.suffix.lower()
+        rel = str(p.relative_to(input_dir))
+        if low in ("case.json", "task.md") or sfx == ".pptx":
+            continue
+        if sfx in (".png", ".jpg", ".jpeg"):
+            image_assets.append({"file": rel, "path": str(p.resolve())})
+            continue
         if sfx in (".md", ".txt"):
             sec = "Document"
             for blk in re.split(r"\r?\n\s*\r?\n", p.read_text(encoding="utf-8", errors="replace")):
@@ -148,26 +241,12 @@ def _read_text_sources(input_dir: Path, case_data: Dict[str, Any]) -> Tuple[List
                                     add_blk(sec, str(it.get("text") or it.get("content") or ""), rel)
         elif sfx == ".pdf":
             source_files.append(rel)
-            if importlib.util.find_spec("pymupdf") is not None or importlib.util.find_spec("fitz") is not None:
-                try:
-                    import pymupdf as fitz  # type: ignore
-                except ImportError:
-                    import fitz  # type: ignore
-                doc = fitz.open(str(p))
-                if doc.needs_pass:
-                    warnings.append(f"Encrypted PDF cannot be extracted: {rel}")
-                    doc.close()
-                    continue
-                for pno in range(len(doc)):
-                    txt = doc[pno].get_text("text").strip()
-                    if len(txt) < 25:
-                        warnings.append(f"PDF p.{pno + 1} ({rel}) has low text density; likely scanned.")
-                    for blk in re.split(r"\n\s*\n", txt):
-                        add_blk(f"Page {pno + 1}", re.sub(r"\s+", " ", blk), rel, page=pno + 1)
-                doc.close()
-            else:
-                warnings.append(f"No PDF backend installed for {rel}; provide parsed text or install pymupdf.")
-    return blocks, source_files, warnings
+            pages, pdf_imgs = _extract_pdf_pages(p, rel, out_dir / "pdf_figures", warnings)
+            image_assets.extend(pdf_imgs)
+            for pno, txt in pages:
+                for blk in re.split(r"\n\s*\n", txt):
+                    add_blk(f"Page {pno}", re.sub(r"\s+", " ", blk), rel, page=pno)
+    return blocks, source_files, image_assets, warnings
 
 
 def _norm_ref_id(raw: str) -> str:
@@ -181,7 +260,7 @@ def extract_storyline(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     case_path = next((p for p in input_dir.rglob("*") if p.is_file() and p.name.lower() == "case.json"), None)
     case_data = json.loads(case_path.read_text(encoding="utf-8", errors="replace")) if case_path else {}
 
-    blocks, source_files, warnings = _read_text_sources(input_dir, case_data)
+    blocks, source_files, image_assets, warnings = _read_text_sources(input_dir, case_data, out_dir)
     pptx_files = sorted(p for p in input_dir.rglob("*.pptx") if p.is_file())
     templates = [_inspect_pptx_template(pp) for pp in pptx_files]
 
@@ -213,6 +292,7 @@ def extract_storyline(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "target_slide_count": case_data.get("slide_count") or case_data.get("max_slides") or "unspecified (typical 8-12)",
         "duration_minutes": case_data.get("duration_minutes") or case_data.get("time_limit"),
         "source_files": source_files,
+        "image_assets": image_assets,
         "templates": templates,
         "warnings": warnings,
         "figures_and_tables": list(fig_registry.values()),
@@ -221,12 +301,12 @@ def extract_storyline(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     }
     (out_dir / "paper_registry.json").write_text(json.dumps(registry, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    # Compact <= 3 KB digest
     lines = [
         f"# Paper-to-PPT Storyline & Template Digest (`case_id={registry['case_id']}`)",
         f"- **Audience**: `{registry['target_audience']}` | **Slide budget**: `{registry['target_slide_count']}` | **Duration**: `{registry['duration_minutes']}`",
         f"- **Required `output_contract` fields**: `{registry['output_contract_keys']}`",
         f"- **Templates found**: {[(t['file'], len(t['layouts']), t.get('slide_count')) for t in templates]}",
+        f"- **Image assets available**: {[im['file'] for im in image_assets[:8]]}",
         "\n## Registered Figures & Tables (ONLY Cite These Verified IDs!)",
     ]
     for ft in registry["figures_and_tables"][:16]:
@@ -235,8 +315,8 @@ def extract_storyline(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     if not registry["figures_and_tables"]:
         lines.append("- None explicitly captioned in extracted text; cite section anchors instead.")
     lines.append("\n## Sections & Content Preview")
-    for b in blocks[:14]:
-        lines.append(f"- `{b['anchor']}` [{b['section']}]: {b['text'][:105]}...")
+    for b in blocks[:12]:
+        lines.append(f"- `{b['anchor']}` [{b['section']}]: {b['text'][:100]}...")
     if warnings:
         lines.append("\n## Warnings")
         for w in warnings[:6]:
@@ -251,13 +331,14 @@ def extract_storyline(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         "case_id": registry["case_id"],
         "block_count": len(blocks),
         "registered_figures_tables": len(fig_registry),
+        "image_assets": len(image_assets),
         "templates_found": len(templates),
         "digest_path": str(out_dir / "storyline_digest.md"),
     }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Extract storyline, Fig/Table registry & template spec.")
+    parser = argparse.ArgumentParser(description="Extract storyline, Fig/Table registry, image assets & template spec.")
     parser.add_argument("--input-dir", required=True)
     parser.add_argument("--out-dir", required=True)
     args = parser.parse_args()
