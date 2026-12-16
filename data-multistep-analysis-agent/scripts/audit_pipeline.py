@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-audit_pipeline.py — End-to-end cross-stage integrity, raw SHA-256 immutability,
-SVG/PNG check, and numeric backfill reconciliation auditor for
-data-multistep-analysis-agent (agent-6aefb2fd).
+audit_pipeline.py (v2) — End-to-end cross-stage integrity, backfill manifest
+reconciliation, figure-to-stats fidelity, Q&A rigor, and Harbor contract auditor
+for data-multistep-analysis-agent (agent-6aefb2fd).
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import re
@@ -24,21 +25,46 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _resolve_json_path(obj: Any, path_str: str) -> Any:
+    cur = obj
+    for part in path_str.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return cur
+
+
 def audit_pipeline(work_dir: Path, out_dir: Path, case_path: Optional[Path] = None) -> Dict[str, Any]:
     errors: List[str] = []
     warnings: List[str] = []
 
-    req_stages = ["stage1_ingest.json", "stage2_clean.json", "stage3_stats.json", "stage4_viz.json", "stage5_report_audit.json"]
+    req_stages = [
+        "stage1_ingest.json",
+        "stage2_clean.json",
+        "stage3_stats.json",
+        "stage4_viz.json",
+        "stage5_report_audit.json",
+    ]
+    loaded_stages: Dict[str, Dict[str, Any]] = {}
     for sf in req_stages:
-        if not (work_dir / sf).is_file():
+        sp = work_dir / sf
+        if not sp.is_file():
             errors.append(f"Missing stage checkpoint: {sf}")
-    if errors:
-        return {"passed": False, "error_count": len(errors), "errors": errors, "warnings": warnings}
+        else:
+            obj = json.loads(sp.read_text(encoding="utf-8"))
+            loaded_stages[sf] = obj
+            if obj.get("status") == "failed":
+                errors.append(f"Stage checkpoint {sf} has status='failed' (error_type={obj.get('error_type')}: {obj.get('error')})")
 
-    s1 = json.loads((work_dir / "stage1_ingest.json").read_text(encoding="utf-8"))
-    s2 = json.loads((work_dir / "stage2_clean.json").read_text(encoding="utf-8"))
-    s3 = json.loads((work_dir / "stage3_stats.json").read_text(encoding="utf-8"))
-    s5 = json.loads((work_dir / "stage5_report_audit.json").read_text(encoding="utf-8"))
+    if errors:
+        return {"passed": False, "error_count": len(errors), "warning_count": len(warnings), "errors": errors, "warnings": warnings}
+
+    s1 = loaded_stages["stage1_ingest.json"]
+    s2 = loaded_stages["stage2_clean.json"]
+    s3 = loaded_stages["stage3_stats.json"]
+    s4 = loaded_stages["stage4_viz.json"]
+    s5 = loaded_stages["stage5_report_audit.json"]
 
     # 1. Verify raw inputs untouched
     in_dir = Path(s1["input_dir"])
@@ -47,27 +73,55 @@ def audit_pipeline(work_dir: Path, out_dir: Path, case_path: Optional[Path] = No
         if not fp.is_file() or _sha256(fp) != orig_hash:
             errors.append(f"Raw input integrity violation: {rel}")
 
-    # 2. Verify output artifacts exist
-    for fname in ("cleaned_dataset.csv", "figure_main.svg", "figure_main.png", "analysis_report.md", "result.json"):
+    # 2. Verify required output artifacts exist & cleaned row count matches stage2
+    for fname in ("cleaned_dataset.csv", "analysis_report.md", "backfill_manifest.json", "reproduce.sh", "result.json"):
         fp = out_dir / fname
         if not fp.is_file() or fp.stat().st_size == 0:
             errors.append(f"Missing or empty output artifact: {fname}")
 
-    # 3. Validate SVG XML
-    svg_p = out_dir / "figure_main.svg"
-    if svg_p.is_file():
+    cleaned_p = out_dir / "cleaned_dataset.csv"
+    if cleaned_p.is_file():
+        with cleaned_p.open("r", encoding="utf-8", newline="") as f:
+            actual_cleaned_rows = sum(1 for _ in csv.DictReader(f))
+        if actual_cleaned_rows != int(s2.get("rows_cleaned", -1)):
+            errors.append(f"cleaned_dataset.csv row count {actual_cleaned_rows} != stage2 rows_cleaned {s2.get('rows_cleaned')}.")
+
+    # 3. Validate SVG XML across generated figures
+    figs = s4.get("figures") or []
+    for fg in figs:
+        sp = Path(fg["svg_path"])
+        if not sp.is_file():
+            errors.append(f"Missing SVG figure: {sp.name}")
+            continue
         try:
-            root = ET.fromstring(svg_p.read_text(encoding="utf-8"))
+            root = ET.fromstring(sp.read_text(encoding="utf-8"))
             tags = [el.tag.split("}")[-1].lower() for el in root.iter()]
             if "image" in tags or "text" not in tags:
-                errors.append("figure_main.svg must contain editable <text> and zero embedded raster <image>.")
+                errors.append(f"{sp.name} must contain editable <text> and zero embedded raster <image>.")
         except Exception as exc:
-            errors.append(f"Invalid SVG XML: {exc}")
+            errors.append(f"Invalid SVG XML in {sp.name}: {exc}")
 
-    # 4. Cross-check report backfilled numbers against stage3_stats.json (tol <= 1e-4)
+    # 4. Cross-check figure group means in stage4 against stage3 within 1e-4
+    q_by_id = {q["id"]: q for q in (s3.get("question_results") or []) if q.get("status") == "ok"}
+    prim_gc = (s3.get("primary") or {}).get("group_comparison") or {}
+    for fg in figs:
+        if fg.get("chart_type") == "group_compare" and isinstance(fg.get("plotted_aggregates"), dict):
+            qid = fg.get("question_id")
+            src_gm = (
+                (q_by_id[qid].get("key_metrics") or {}).get("group_means")
+                if qid in q_by_id
+                else prim_gc.get("group_means")
+            ) or {}
+            for gname, pvals in fg["plotted_aggregates"].items():
+                if gname in src_gm:
+                    diff = abs(float(pvals["mean"]) - float(src_gm[gname]["mean"]))
+                    if diff > 1e-4:
+                        errors.append(f"Figure {fg['svg_file']} group '{gname}' mean mismatch: {pvals['mean']} vs stage3 {src_gm[gname]['mean']}.")
+
+    # 5. Cross-check report backfilled numbers & backfill_manifest.json within 1e-4
     rep_md = (out_dir / "analysis_report.md").read_text(encoding="utf-8") if (out_dir / "analysis_report.md").is_file() else ""
     t_col = s3.get("target_col")
-    t_desc = (s3["primary"].get("descriptives") or {}).get(t_col, {}) if t_col else {}
+    t_desc = ((s3.get("primary") or {}).get("descriptives") or {}).get(t_col, {}) if t_col else {}
 
     def _check_num_in_report(label: str, expected: Optional[float]) -> None:
         if expected is None:
@@ -85,7 +139,34 @@ def audit_pipeline(work_dir: Path, out_dir: Path, case_path: Optional[Path] = No
     _check_num_in_report("target_mean", t_desc.get("mean"))
     _check_num_in_report("target_sd", t_desc.get("sd"))
 
-    # 5. Verify result.json & Harbor contract
+    bm_path = out_dir / "backfill_manifest.json"
+    if bm_path.is_file():
+        manifest = json.loads(bm_path.read_text(encoding="utf-8"))
+        for entry in manifest:
+            sf = entry.get("stage_file", "")
+            jpath = entry.get("json_path", "")
+            val = entry.get("value")
+            rendered = str(entry.get("rendered", ""))
+            st_obj = loaded_stages.get(sf)
+            if st_obj is None:
+                errors.append(f"backfill_manifest references unknown stage_file: {sf}")
+                continue
+            resolved = _resolve_json_path(st_obj, jpath)
+            if resolved is None:
+                errors.append(f"backfill_manifest json_path '{jpath}' not found in {sf}.")
+            elif isinstance(val, (int, float)) and isinstance(resolved, (int, float)):
+                if abs(float(val) - float(resolved)) > 1e-4:
+                    errors.append(f"backfill_manifest drift for {entry.get('label')}: {val} != {resolved}.")
+            if rendered and rendered not in rep_md:
+                errors.append(f"backfill_manifest rendered token '{rendered}' missing from analysis_report.md.")
+
+    # 6. Check every executed group_compare question includes effect_size & ci95
+    for q in (s3.get("question_results") or []):
+        if q.get("status") == "ok" and q.get("type") == "group_compare":
+            if not q.get("effect_size") or not q.get("ci95"):
+                errors.append(f"Question {q.get('id')} (group_compare) missing required effect_size or ci95.")
+
+    # 7. Verify result.json & Harbor contract
     res_p = out_dir / "result.json"
     if res_p.is_file():
         res = json.loads(res_p.read_text(encoding="utf-8"))
@@ -101,10 +182,14 @@ def audit_pipeline(work_dir: Path, out_dir: Path, case_path: Optional[Path] = No
         for ck in s1.get("output_contract_keys") or []:
             if ck not in res:
                 errors.append(f"result.json missing output_contract field '{ck}'.")
+        low_cf = res.get("low_confidence_fields") or []
+        if low_cf:
+            warnings.append(f"output_contract fields mapped with low-confidence fallback; review manually: {low_cf}")
 
     return {
         "passed": len(errors) == 0,
-        "checkpoints_verified": len(req_stages),
+        "checkpoints_verified": len(loaded_stages),
+        "figures_verified": len(figs),
         "backfilled_metrics": s5.get("backfilled_metrics"),
         "error_count": len(errors),
         "warning_count": len(warnings),
@@ -114,7 +199,7 @@ def audit_pipeline(work_dir: Path, out_dir: Path, case_path: Optional[Path] = No
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit 5-stage pipeline checkpoints, raw SHA-256 & numeric backfill.")
+    parser = argparse.ArgumentParser(description="Audit 5-stage pipeline checkpoints, manifest, figures & Harbor contract.")
     parser.add_argument("--work-dir", default="/app/work/pipeline")
     parser.add_argument("--out-dir", default="/app/output")
     parser.add_argument("--case", default=None)
