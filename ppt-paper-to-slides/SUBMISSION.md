@@ -1,24 +1,27 @@
-# 学术论文转 PPT Skill 提交说明（`ppt-paper-to-slides` v2）
+# 学术论文转 PPT Skill 提交说明（`ppt-paper-to-slides` v3）
 
 ## 好任务
-研究生组会、学术会议口头报告与论文答辩中，最耗时的工作之一是将一篇结构复杂的学术论文（PDF / Markdown / 附带模板 `.pptx` 与论文插图）提炼成逻辑清晰、图文对应、演讲备注与幻灯片互补且视觉规范的演示文稿。基础 Agent 生成学术 PPT 时常见五大失真：编造论文中并不存在的 Figure/Table 编号、将原理示意图误当作定量实验证据、生硬复制大段论文原文导致文字溢出或字号被压碎（`< 12 pt`）、插图拉扁变形（纵横比失真 `> 5%`）、以及演讲备注与页面要点逐字重复。本课题围绕“零编造图表索引—故事线结构化—等比双栏图文排版—OOXML 几何与字号审计—PDF/PNG 预览导出”构建端到端可核验的论文转学术 PPT Skill。
+研究生组会、学术会议口头报告与论文答辩中，将复杂的学术论文（PDF / DOCX / Markdown / 附带模板 `.pptx` 与论文插图）转化为结构清晰、图文可溯源、可编辑且符合模板规范的演示文稿是一项高频痛点。基础 Agent 在这一链路中常见六类失真：直接搬运段落丢失“问题—方法—证据—限制”主线、编造论文中不存在的 Figure/Table 编号、将原理示意图当作定量实验证据、忽略模板母版与中英文字体配对（导致换机/导出崩版）、文字溢出或图片拉伸变形/元素重叠、以及演讲备注缺失或与页面要点逐字重复。本课题围绕“全量原文抽取—故事线分桶与图表注册—真实模板继承构建—OOXML/溯源/示意图硬门禁审计—渲染一致性校验”构建端到端可核验的学术论文转 PPT Skill。
 
 ## 好作品
-`ppt-paper-to-slides` v2 是一套纯 Python 3.8+ 标准库可运行（自动兼容 `pymupdf`/`pypdf`/`pdftotext`、`python-pptx`、`soffice`/`pdftoppm`）的学术论文转 PPT 流水线，包含三大核心模块：
-1. **多引擎论文解析与图表注册表（`scripts/extract_paper_storyline.py`）**：
-   - 自动按 `pymupdf -> pypdf/PyPDF2 -> pdftotext` 链式提取真实 PDF 正文（不假设存在预抽文本层），并同时发现输入目录中的真实插图资源与 `.pptx` 母版/主题字体（`major_latin`/`minor_latin`）；
-   - 抽取全部真实 `Figure`/`Table`/`Scheme`/`图`/`表` 编号及图注预览，标记原理示意图（`is_schematic_not_data`），生成 `paper_registry.json` 与紧凑的 `storyline_digest.md`。
-2. **模板保真构建与 OOXML 几何审计（`scripts/build_and_verify_deck.py`）**：
-   - 支持保留模板 `.pptx` 母版与主题字体，对图文页采用“左文右图”双栏布局，所有插入图片经 `_fit_box_aspect` 严格等比缩放（纵横比失真 `<= 5%`），统一 `word_wrap=True`、标题 `24–28 pt`、正文 `15–18 pt`、图注 `12 pt`；
-   - 自动阻断未注册的编造图表编号、超过 5 条要点的页面拥挤风险、以及与页面要点高度雷同（Jaccard `> 0.88`）的演讲备注；
-   - 对输出 `.pptx` 执行原生 OOXML 几何审查（画布越界、字号 `< 12 pt`、图片变形 `> 5%`），并在运行环境具备 LibreOffice/`pdftoppm`/`pymupdf` 时渲染真实 PDF 与逐页 PNG 预览图，同时核验 `case_id` 与全部 Harbor `output_contract` 字段。
-3. **端到端自测（`examples/self_test.py`）**：内置真实等比插图嵌入正向测试与编造 `Figure 9`/抄袭备注负向拦截测试。
+`ppt-paper-to-slides` v3 基于 Python 3.8+ 标准库（自动兼容 `python-pptx`、`pymupdf`/`pypdf`/`pdftotext`、`fc-list`、`soffice`/`pdftoppm`/`PIL`），包含两个核心脚本与一套结构化规范：
+1. **全量抽取、故事线分桶与模板画像（`scripts/extract_paper_storyline.py` v3）**：
+   - 同时解析 `case.json`/`input.json` 与 `task.md`，抽取 `slide_count_rule`（`exact`/`min`/`max`）、`duration_minutes`、`target_audience`、`required_output_files` 与 `output_contract_keys`，并读取脱敏后的 `environment/resources.yaml`；
+   - 支持 `.pdf`（`pymupdf -> pypdf -> pdftotext`，加密/扫描件诚实告警并去重抽取 `>= 120x120` 内嵌图）、`.docx`（标准库解析段落与表格）、`.md/.txt/.tex/.csv/.tsv/.json` 与独立图片，完整正文写入 `extracted_sources/` 供 Agent 精读；
+   - 生成锚点块 `B001..`（含 `metrics_detected`）与 6 类故事线分桶；图表注册表优先识别正式图注（支持 `S1`/`1a`/中文图表），对 `is_schematic_not_data` 跨引用 OR 合并；
+   - 以原生 OOXML 深度解析 `.pptx` 模板与原稿（`slide_size`、`safe_zone`、`major/minor` 的 `latin/ea/cs` 字体、`theme_colors`、`master_background`、版式角色推断、带 `slideMaster` 回退的占位符坐标、`fc-list` 本地字体缺失检测），产出向后兼容的 `paper_registry.json` 与紧凑的 `storyline_digest.md`。
+2. **模板继承构建与硬门禁审计（`scripts/build_and_verify_deck.py` v3）**：
+   - **杜绝静默降级**：当存在真实模板 `.pptx` 时强制要求 `python-pptx` 继承母版与版式（清理模板示例页及悬空 `p14:sectionLst`，移除空置未使用占位符）；
+   - **丰富可编辑排版**：支持占位符类型精准匹配、封面元数据/页脚/页码、单栏、双栏对比、左文右图（多图等比平铺+`12 pt` 图注）、原生可编辑 PowerPoint 表格（主题色表头、斑马纹、WCAG 对比度）、Latin+CJK（`<a:ea>`）字体配对与不压碎字号（`>= 12 pt`）的智能自适应；
+   - **全维度硬门禁质检**：校验 `slide_size` 一致性、合法模板版式、无空置占位符、非封面页标题字体与位置一致（`dx, dy <= 182880 EMU`）、画布越界、垂直文本溢出（含 `slide -> slideLayout -> slideMaster` 坐标回退）、图片变形（`<= 5%`）、2D 元素重叠、页级 `paper_anchors`、已注册图表 ID、硬拦截“仅引示意图充当结果页（`role="results"`）”、演讲备注长度（`>= 20` 字符）与去重（`Jaccard <= 0.85`）、`slide_count_rule`；
+   - **诚实渲染与结果同步**：调用 LibreOffice/`pdftoppm`/`pymupdf` 校验 PDF 页数一致性、字体与空白页（无 `soffice` 时诚实记录于 `uncertainty`）；支持 `--sync-result` 自动同步 `result.json` 与 `--md-report-out` 输出 `evidence_and_render_report.md`。
+3. **端到端离线自测（`examples/self_test.py`）**：覆盖真实多版式 `.pptx` 模板的 5 页双语正向测试（含 `.md`+`.docx`、双图平铺、原生表格、`--sync-result` 与报告）及 6 项负向拦截测试。
 
-适用条件：学术论文（PDF/Markdown/JSON）转组会/会议/答辩 `.pptx` 演示文稿，支持带模板或无模板生成；不替代深度美术重绘或涉密未公开图表补造。
+适用范围：学术论文（PDF/DOCX/Markdown/JSON/TeX/CSV）转组会/会议/答辩 `.pptx` 演示文稿；不替代专业美术重绘或涉密/未提供数据补造。
 
 ## 好效果
-相较 v1 与基础 Agent，v2 版本实现了四项可核验改进：
-1. **多引擎 PDF 与真实插图管线**：打通 `pymupdf`/`pypdf`/`pdftotext` 解析链并支持将论文真实图件按原纵横比自动排入双栏图文页。
-2. **硬门禁 OOXML 视觉质检**：自动拦截画布越界、`< 12 pt` 过小字号与 `> 5%` 图片拉伸，避免肉眼难发现的排版破损。
-3. **严格溯源与备注互补**：每页绑定 `paper_anchors` 与已注册图表编号，通过 Jaccard 阈值确保演讲备注提供额外讲解而非复读页面要点。
-4. **本地自测通过**：在包含真实插图与模板的本地端到端测试中，正向构建生成有效 OOXML `.pptx` 并通过全部几何/溯源/契约审计（`rc=0`）；负向测试精准拦截编造 `Figure 9` 与复读备注（`rc=1`）。正式案例评测分数以平台实际运行为准。
+相较 v2，v3 完成了从“单页生成+基础几何校验”到“完整模板继承+全维度 OOXML 与溯源硬门禁”的升级：
+1. **修复文档断链并补齐全量原文管线**：修正原 `SKILL.md` 中指向不存在文件的引用，并将 PDF/DOCX 完整文本落盘至 `extracted_sources/`。
+2. **打通真实模板继承与双语排版**：引入 `p14:sectionLst` 清理、空占位符剔除、`<a:ea>` 中英文字体配对、WCAG 对比度、原生 `a:tbl` 表格、多图等比平铺及 `slideLayout/slideMaster` 回退坐标审查。
+3. **收紧科学诚信门禁**：新增 `role="results"` 仅引用示意图的硬错误拦截、`slide_count_rule` 约束、演讲备注下限（`>= 20` 字符、`Jaccard <= 0.85`）及 `--sync-result` 一致性同步。
+4. **本地离线自测通过**：详见 `examples/self_test.py` 实际运行输出（正向 5 页双语模板继承构建 `rc=0`，6 项负向拦截全部精确返回 `rc=1`）。正式案例评测分数以平台实际运行为准。
