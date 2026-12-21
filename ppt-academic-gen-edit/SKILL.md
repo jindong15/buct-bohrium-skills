@@ -1,59 +1,44 @@
 ---
 name: ppt-academic-gen-edit
-description: Evidence-mapped academic presentation generation and surgical deck-editing workflow for Harbor ppt-6ad93034 (v2). Inspects case.json, task.md, environment/resources.yaml, paper/PDF/table sources (pymupdf/pypdf/pdftotext), standalone figures, template .pptx theme fonts/masters/layouts, and starting decks (including extracted embedded media); generates or surgically edits editable .pptx decks with aspect-ratio-locked image embedding, two-column text+figure layout, preserved untouched slides, per-slide version diff/rollback records, OOXML overflow/aspect/font-floor auditing, real PDF+PNG preview rendering, and output_contract validation.
+description: Evidence-mapped academic presentation generation and true surgical deck-editing workflow for Harbor ppt-6ad93034 (v3). Extracts full paper/PDF/DOCX/CSV sources to extracted_sources/, disambiguates template vs starting decks, inspects OOXML layouts/fonts/colors/baseline issues, generates or surgically edits editable .pptx decks (keep verified untouched, edit, remove in descending order, add) with rollback backups, native tables, aspect-locked multi-figure tiling, Latin+CJK (a:ea) font pairing, WCAG contrast, OOXML overlap/overflow/schematic-as-results auditing, LibreOffice PDF/PNG parity, slide_diff.json, edit_and_render_report.md, and --sync-result.
 ---
 
-# Academic Presentation Generation & Surgical Editing (`ppt-6ad93034` — v2)
+# Academic Presentation Generation & Surgical Editing (`ppt-6ad93034` — v3)
 
-Builds new academic slide decks from research papers/materials OR performs surgical multi-turn edits on existing starting `.pptx` decks, keeping **100% verifiable paper/table/figure provenance**, **preserved template masters**, **aspect-ratio-locked real figures**, **page-by-page diff/rollback history**, **OOXML layout guards**, and **distinct spoken speaker notes**.
+Builds claim-driven editable academic `.pptx` decks from full research materials OR performs true surgical multi-turn edits (`keep` / `edit` / `remove` / `add`) on existing `.pptx` decks with **verbatim untouched-slide verification**, **rollback backups**, **native tables & aspect-locked multi-figure tiling**, **OOXML overlap/overflow/contrast audits**, **schematic-vs-empirical gating**, and **distinct spoken notes**.
 
 ---
 
 ## Core Operating Rules (Non-Negotiable)
 
-1. **Read Actual Sources, PDF, Media, Template & Starting Deck First**:
-   - Inspect `/input/case.json`, `/input/task.md`, `environment/resources.yaml`, actual paper/PDF/CSV/JSON files, standalone images, template `.pptx` theme fonts/masters/layouts, and any starting `.pptx` deck (auto-extracting embedded media to `extracted_media/`) before planning slides.
-   - Lock target audience (advisor / reviewer / thesis / peer), talk duration, `slide_limit`, and required `output_contract` fields.
-2. **Preserve Masters, Surgical Boundaries & Visual Layout**:
-   - On template-based generation: write into authentic template layouts/placeholders (`word_wrap=True`, theme fonts intact, title `>= 24 pt`, body `>= 15 pt`, caption `>= 12 pt`).
-   - On editing tasks: modify ONLY targeted slides; leave untouched slides verbatim and emit `/app/output/slide_diff.json` with per-slide change rationale + rollback reference.
-   - When pairing bullets with a paper/deck figure (`figure_image` + `figure_caption`), use two-column layout with strictly locked aspect ratio (`<= 5%` distortion) and zero canvas overflow.
-3. **Zero Fabricated Figures, Numbers or Captions**:
-   - Every referenced `Figure` / `Table` ID, number, unit, and statistical claim MUST match `source_registry.json`. Never redraw an experimental image from imagination as a substitute for a real figure.
-4. **Distinct Speaker Notes, Real Preview Render & Honest Uncertainty**:
-   - Speaker notes (`notesSlide`) MUST provide spoken cues/transitions/Q&A notes, never copy-pasted slide bullets (`Jaccard <= 0.88`).
-   - Attempt actual `soffice -> PDF -> pdftoppm/pymupdf PNG` slide preview rendering when installed; if unavailable in the runtime container, explicitly record that limitation in `result.json` `uncertainty`.
+1. **Read Full Real Sources & Disambiguate Decks First**:
+   - Run `scripts/inspect_presentation_case.py` on `/input`, then inspect the full extracted source text in `/app/work/ppt/extracted_sources/` (`.pdf` via `pymupdf -> pypdf -> pdftotext` with deduplicated embedded image extraction and encrypted/scanned warnings; `.docx`; `.md/.txt/.tex/.csv/.tsv/.json`).
+   - Lock `slide_count_rule` (`exact`/`min`/`max`), `duration_minutes`, `target_audience`, `contract_keys`, and `font_availability.missing`.
+2. **No Silent Synthetic Fallback & True Surgical Editing**:
+   - When a real `.pptx` template or starting deck exists, preserve its `slide_size`, `slideMaster`, `slideLayouts`, theme colors, and Latin + CJK (`a:ea`) fonts via `python-pptx` (hard error if missing/failing; never silently substitute a blank synthetic deck).
+   - In `mode="edit"`: `keep` slides are left verbatim untouched and **verified post-save** (`untouched_verified: true`); `edit` updates only targeted slides (clearing old pictures on that slide before adding replacement visuals); `remove` deletes slides cleanly in descending index order (cleaning dangling `p14:sectionLst`); `add` appends new slides inheriting deck layouts and stripping empty unused placeholders. Always save a rollback snapshot with `--backup-out`.
+3. **Zero Fabricated Figures, Units or Schematic-as-Results Misuse**:
+   - Every referenced `Figure`/`Table` ID must exist in `source_registry.json`. Slides with `role="results"` (or empirical result titles) that cite **only** schematic figures are hard-blocked.
+4. **Typography, Contrast, Notes & Honest Preview Parity**:
+   - Auto-fit readable text down to `12 pt` floor, apply WCAG contrast (`>= 3.0` title, `>= 4.5` body/cells), keep `<= 5` bullets per edited/generated slide, write complementary `speaker_notes` (`>= 20` chars, `Jaccard <= 0.85` vs bullets), and attempt real `soffice -> PDF -> PNG` preview rendering (honestly logged if unavailable).
 
 ---
 
-## Bundled Files (`SKILL_DIR` = `/skills/weekly-skill`)
+## 3-Step Execution Workflow
 
-| File | Purpose |
-|---|---|
-| `scripts/inspect_presentation_case.py` | Extracts paper sections (`.pdf` via `pymupdf`/`pypdf`/`pdftotext`, `.md`/`.txt`/`.tex`/`.csv`), registered Fig/Table IDs, standalone & deck-extracted images with dimensions, template `.pptx` theme fonts/layouts, starting deck snapshot (`before`), `output_contract`, and safe `resources.yaml` tools into `/app/work/ppt/source_registry.json` & `case_digest.md`. |
-| `scripts/edit_and_verify_deck.py` | Generates or surgically edits editable `.pptx` with aspect-ratio-locked `add_picture`, two-column text+figure layout, `word_wrap`, and `notesSlide`; computes `slide_diff.json`; audits OOXML overflow/font-floor/image-distortion, fabricated Fig/Table refs, bullet density, speaker-note uniqueness, and `result.json`; attempts PDF+PNG preview rendering. |
-| `references/academic-deck-editing-rules.md` | Slide narrative structuring by audience, surgical edit diff/rollback schema, figure sourcing policy, and export QA checklist. |
-| `examples/self_test.py` | End-to-end test in `tempfile` covering surgical editing of a starting `.pptx` with aspect-locked PNG figure embedding, diff/rollback verification, speaker-note uniqueness, and fabricated-Figure rejection. |
-
----
-
-## 4-Step Execution Workflow
-
-### Step 1 — Inspect Case Inputs, Paper, Media, Template & Starting Deck (1 call)
 ```bash
 SKILL_DIR="/skills/weekly-skill"
 mkdir -p /app/work/ppt /app/output
+
+# Step 1 — Inspect full sources, templates, starting deck & constraints
 python3 "$SKILL_DIR/scripts/inspect_presentation_case.py" \
   --input-dir /input \
   --out-dir /app/work/ppt
-```
-Read `/app/work/ppt/case_digest.md` and `references/academic-deck-editing-rules.md`.
 
-### Step 2 — Author Structured `slide_plan.json` & Initial `/app/output/result.json`
-Create `/app/work/ppt/slide_plan.json` specifying `mode` (`generate` or `edit`), `target_audience`, `slides[]` (with `slide_no`, `action`: `keep`/`edit`/`add`/`remove`, `layout_index`, `claim_title`, `bullets[]`, optional `figure_image` + `figure_caption`, `figure_table_refs[]`, `speaker_notes`, `paper_anchors[]`, `rollback_note`), and populate `/app/output/result.json` (`case_id`, all `output_contract` fields, `slide_evidence_map`, `slide_diff`, `status`, `sources`, `uncertainty`).
+# Step 2 — Read extracted_sources/*.txt & case_digest.md, then author /app/work/ppt/slide_plan.json
+# (see references/academic-deck-editing-rules.md for schema)
 
-### Step 3 — Build/Edit `.pptx`, Compute Diff, Render Previews & Audit (1 call)
-```bash
+# Step 3 — Build or surgically edit .pptx, save rollback snapshot, audit & sync result.json
 python3 "$SKILL_DIR/scripts/edit_and_verify_deck.py" \
   --registry /app/work/ppt/source_registry.json \
   --plan /app/work/ppt/slide_plan.json \
@@ -61,9 +46,14 @@ python3 "$SKILL_DIR/scripts/edit_and_verify_deck.py" \
   --diff-out /app/output/slide_diff.json \
   --result /app/output/result.json \
   --case /input/case.json \
-  --report-out /app/work/ppt/verify_report.json
+  --backup-out /app/work/ppt/rollback_source_snapshot.pptx \
+  --report-out /app/work/ppt/verify_report.json \
+  --md-report-out /app/output/edit_and_render_report.md \
+  --sync-result
 ```
-Check `verify_report.json` AND inspect rendered PDF/PNG previews when available.
+Confirm `"passed": true` and `"error_count": 0` in `verify_report.json`, and visually inspect rendered PDF/PNG previews when available.
 
-### Step 4 — Resolve Every Verification Error Before Finalizing
-Fix any ungrounded Figure/Table reference, OOXML overflow/distortion, bullet overflow, duplicated speaker note, or missing `output_contract` field until `"passed": true` and `"error_count": 0`.
+## Resources
+- Editing, rollback & schema spec: `references/academic-deck-editing-rules.md`
+- Scripts: `scripts/inspect_presentation_case.py`, `scripts/edit_and_verify_deck.py`
+- Offline self-test (surgical edit + template generate + 5 negative guards): `examples/self_test.py`

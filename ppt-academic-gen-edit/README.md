@@ -1,12 +1,9 @@
-# ppt-academic-gen-edit
+# Academic Presentation Generation & Surgical Editing (`ppt-academic-gen-edit` v3)
 
-Harbor Skill for **Academic Presentation Generation and Editing** (`ppt-6ad93034`).
+Evidence-mapped academic PPT generation and true surgical editing Skill for **Bohrium Playground · 2026-12** (`ppt-6ad93034`, *学术 PPT 生成与编辑*).
 
-## Structure
-- `SKILL.md` — 4-step evidence-mapped deck generation and surgical editing workflow.
-- `SUBMISSION.md` — Competition submission statement (`好任务` / `好作品` / `好效果`).
-- `GITHUB_URL.txt` — Public GitHub link.
-- `scripts/inspect_presentation_case.py` — Parses paper/PDF/case inputs, Fig/Table registry, template layouts, and starting deck snapshot.
-- `scripts/edit_and_verify_deck.py` — Builds/edits editable `.pptx`, generates `slide_diff.json`, enforces provenance/density/note uniqueness, attempts preview render, and validates `result.json`.
-- `references/academic-deck-editing-rules.md` — Narrative structure, surgical diff, and provenance rules.
-- `examples/self_test.py` — Zero-dependency verification suite.
+## Highlights
+- **Full-Source Inspector & Deck Disambiguator (`scripts/inspect_presentation_case.py` v3)**: Extracts `.pdf`/`.docx`/`.md`/`.txt`/`.tex`/`.csv`/`.tsv`/`.json` to `extracted_sources/`, extracts deduplicated media, disambiguates `template_deck` vs `starting_deck`, checks `fc-list` font availability, builds caption-prioritized Figure/Table registry (`is_schematic_not_data` OR-merge), and parses `case.json` + `task.md` constraints.
+- **Generator & True Surgical Editor (`scripts/edit_and_verify_deck.py` v3)**: No silent synthetic fallback on real decks; supports `keep` (post-save `untouched_verified`), `edit` (replaces pics cleanly), `remove` (descending delete + `p14:sectionLst` cleanup), `add` (inherits layouts + strips empty placeholders), rollback `--backup-out`, native `a:tbl` tables, aspect-locked multi-figure tiling, Latin+CJK (`a:ea`) font pairing, WCAG contrast, OOXML overlap/overflow/schematic-as-results audits, LibreOffice PDF/PNG parity, `--sync-result`, and `--md-report-out`.
+
+Offline self-test: `PYTHONDONTWRITEBYTECODE=1 python3 examples/self_test.py`
