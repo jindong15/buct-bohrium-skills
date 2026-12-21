@@ -1,23 +1,22 @@
-# 科研数据清洗与处理 Skill 提交说明（`data-cleaning-qc-pipeline`）
+# 科研数据清洗与处理 Skill 提交说明（`data-cleaning-qc-pipeline`, v2）
 
 ## 好任务
-在真实科研场景中，实验导出表、文献汇总转录表与多源台账往往混杂编码乱码（UTF-8 BOM / GBK / 单位字符 `Âµg/mL`）、分隔符错位、哨兵缺失值（`-999`、`<LOD`、`ND` 与真值 `0` 混淆）、大小写与空格不一致导致的近似重复记录、多单位混用（`mg/L` 与 `μg/mL`、`ug/kg` 等）以及“数据质量报告里的数字和最终清洗表对不上”等高频问题。如果直接用通用脚本一刀切均值填补、静默覆盖原表或凭空推断未给出的总体统计量，就会破坏下游科研分析的口径与可复核性。本课题聚焦“按数据字典与清洗工单执行无静默填补、可逆转换、主键去重与 100% 数值对账的数据清洗流水线”，直接解决科研数据进入统计分析前最容易出错的“最后一公里”。
+在真实科研场景中，文献汇总转录表、仪器导出表与多源台账常混杂 UTF-8 BOM / CP1252 / GB18030 编码错位、乱码符号（`Âµg/mL`、`Â±`、`âˆ’`）、文件头注释/横幅行、字典干扰表、科学计数法与脚注混排（`1.2×10^2`、`12.5*`）、`mean ± SD` 聚合表达、多日期格式、宽/长表多指标单位混用（`mg/L`、`ug/L`、`K -> degC`）、哨兵缺失值（`-999`、`<LOD` vs 真值 `0`）、近似重复记录，以及质量报告数字与清洗表对不上等高频问题。本课题提供零第三方依赖、可复跑、零静默填补、100% 对账的工单式数据清洗与质控流水线。
 
 ## 好作品
-`data-cleaning-qc-pipeline` 是一套零第三方依赖（纯 Python 3.8+ 标准库即可运行，自动兼容 CSV/TSV/JSON/XLSX）的科研数据清洗与质控 Skill，包含完整三段式脚本与规则文档：
-1. **探查与工单解析（`scripts/inspect_cleaning_case.py`）**：读取 `/input/case.json`、`task.md`、数据字典、单指标单位/QC 规则与清洗工单，自动检测原始文件编码/BOM/乱码/分隔符，并计算原始输入 SHA-256 快照，生成结构化画像 `cleaning_profile.json` 与 `cleaning_digest.md`。
+v2 基于纯 Python 3.8+ 标准库完成全面升级，由三段式脚本组成：
+1. **智能探查与表角色分离（`scripts/inspect_cleaning_case.py`）**：准确评分区分 `utf-8-sig`/`utf-8`/`utf-16`/`cp1252` 与 `gb18030`；内置按单元格坐标 `r` 属性对齐的纯标准库 `.xlsx` 解析器（跳空列不左移）；自动识别 `#` 注释与横幅行；区分 `data_tables` 与 `reference_tables`（避免误洗 `data_dictionary.csv`），并记录全量输入 SHA-256。
 2. **工单驱动清洗引擎（`scripts/run_cleaning_pipeline.py`）**：
-   - 修复编码/BOM/乱码单位与空白字符，绝不覆盖原始输入文件；
-   - 严格区分真实 `0`、录入缺失（`NA`/`null`/空串）、低于检出限（`<LOD`/`ND`/`BDL`）、哨兵代码（`-999`/`-9999`）和超物理/QC 边界异常值，**默认绝不静默填补缺失/异常值，绝不推断未提供的总体统计量**，而是通过显式 `_qc_flags` 与明细日志保留原始值与判定依据；
-   - 按显式主键规范化后同时识别完全重复与近似重复记录，记录保留规则与冲突值；
-   - 按单位规则执行可逆量纲换算，输出 `unit_conversion_map.json` 与完整行级 `cleaning_log.json`；
-   - 自动由实际清洗结果表生成 `data_quality_report.md` 与符合 Harbor 契约的 `result.json`。
-3. **独立对账审计器（`scripts/audit_cleaning_output.py`）**：重新校验原始输入 SHA-256 未被篡改、核验零未授权填补、逐项复算 `cleaned_data.csv` 中的行数/缺失数/去重数/换算数与 `data_quality_report.md` 及 `result.json` 完全一致，并校验 `case_id` 与 `output_contract` 字段。
-
-适用条件：结构化科研表格（文献聚合转录表、仪器导出表、实验台账、CSV/TSV/JSON/XLSX）的工单式清洗与质量核验；不适用于自由文本抽取、复杂统计建模或缺少明确换算系数时的跨化学量纲（如质量浓度转摩尔浓度）无依据猜测。
+   - 支持单表与多表（`.csv`/`.tsv`/`.xlsx`）拼接并保留 `_source_file` 溯源；
+   - 修复常见 mojibake 与全角字符，完整保留 `mean ± SD` 聚合值（不清空、不推断未给出总体统计量），支持科学计数法、脚注剥离、内嵌单位提取与 ISO-8601 日期规范化；
+   - 内置基于 `decimal.Decimal` 的精确十进制 SI 量纲换算引擎（同时支持宽表与长表 `metric_column + per_metric_rules`），拒绝无摩尔质量依据的跨量纲换算（标记 `AMBIGUOUS_UNIT_NO_MOLAR_MASS`）；
+   - 新增 Tukey IQR 与 Modified Z-score（MAD）提示性离群诊断（`STAT_OUTLIER_REVIEW`，不删改有效数据）；
+   - 产出 `cleaned_data.csv`（可选剥离 `_qc_flags` 至旁路表）、`cleaning_log.json`（含 `defect_ledger` 与复现元数据）、`unit_conversion_map.json`、`data_quality_report.md` 及语义化映射的 `result.json`。
+3. **独立对账与可逆性审计器（`scripts/audit_cleaning_output.py`）**：验证原始 SHA-256 未变、零残留 BOM 与零残留 mojibake、零残留完全/近似重复、所有 `unit_conversion_map.json` 换算满足 `<= 1e-6` 相对可逆误差、零未授权填补（覆盖缺失/`<LOD`/哨兵/非数值/超界），以及 `cleaned_data.csv`、`cleaning_log.json`、`data_quality_report.md` 与 `result.json` 的数值 100% 一致。
 
 ## 好效果
-相较基础 Agent 直接手写一次性脚本，本 Skill 带来三方面可验证增益：
-1. **零口径污染与零静默填补**：基础 Agent 常把 `-999` 当数值算均值或把 `<LOD` 填成 `0`，本 Skill 通过哨兵词表与非填补审计门禁彻底杜绝此类错误，同时不假设不存在的 `quality-gold.md` 文件。
-2. **100% 报告-结果表数值一致**：所有报告指标直接由清洗结果表程序化计算，并经 `audit_cleaning_output.py` 独立复算验证，消除自然语言估算与表格行数脱节问题。
-3. **本地端到端自测验证（`examples/self_test.py`）**：构造含 UTF-8 BOM、乱码单位（`Âµg/mL`）、多单位换算（`ug/mL -> mg/L`）、哨兵缺失（`-999`）、检出限（`<LOD`）、真值 `0`、物理超界值及大小写/空格近似重复记录的合成科研转录表，正向全流程通过 `rc=0` 审计对账；同时通过两项负向测试（篡改报告行数与静默将 `<LOD` 填补为 `0`），均被 `audit_cleaning_output.py` 精确拦截（`rc=1`）。正式案例评测分数以平台实际运行为准。
+通过 `examples/self_test.py` 在临时沙盒中完成零外部依赖端到端验证：
+- **正向用例 A（宽表复杂脏数据）**：含 `#` 注释头、UTF-8 BOM、乱码（`Âµg/mL`、`Â±`）、干扰表 `data_dictionary.csv`、内嵌单位 `500 ug/L`、科学计数法 `1.2×10^2`、脚注 `12.5*`、保留 `mean ± SD`、混合日期转 ISO-8601、完全/近似重复冲突、`-999`、`<LOD`、真值 `0`、超界 pH 及 IQR/MAD 提示性离群检测，全流程通过 `rc=0` 独立审计；
+- **正向用例 B（长表多指标 + 跳空列 `.xlsx`）**：验证 `metric_column` 按指标换算（`K -> degC`、`ng/mL -> mg/L`）、无摩尔质量跨量纲（`mmol/L -> mg/L`）诚实拦截标记，以及跳过空单元格的 `.xlsx` 精确列对齐，全流程通过 `rc=0` 审计；
+- **4 项负向门禁**：篡改报告行数、静默把 `<LOD` 填补为 `0`、篡改 `unit_conversion_map.json` 破坏可逆性、以及向清洗后 CSV 注入残留 mojibake，均被 `audit_cleaning_output.py` 精确拦截（`rc=1`）。
+以上仅报告本地自测验证结果，正式得分以平台 Harbor 固定案例评测为准。

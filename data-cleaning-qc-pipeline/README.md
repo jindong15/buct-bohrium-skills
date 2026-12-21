@@ -1,25 +1,20 @@
 # data-cleaning-qc-pipeline
 
-Auditable, deterministic scientific data cleaning and quality-control Skill for published aggregate table transcriptions and experimental tabular datasets (`challenge-a0e888fa`).
+Auditable, deterministic scientific data cleaning and quality-control Skill (`challenge-a0e888fa`, v2). Pure Python 3.8+ stdlib — zero external dependencies.
 
 ## Key Capabilities
-- **Encoding, BOM, Delimiter & Mojibake Repair**: Detects UTF-8 BOM, GBK/CP1252/Latin-1 encodings, corrupted unit symbols (`Âµg/mL` -> `ug/mL`), and mixed delimiters while keeping raw input files read-only (SHA-256 verified).
-- **Sentinel / LOD / True-Zero Separation (No Silent Imputation)**: Preserves true numeric `0`, explicitly tags `<LOD`/`ND`/`BDL`, `-999`/`-9999`, blank/NA, and out-of-range QC violations without silently imputing missing/invalid values or fabricating population statistics.
-- **Exact & Near-Duplicate Deduplication**: Canonicalizes primary keys (case, whitespace, punctuation) and logs exact vs near-duplicate groups, retained row rationale, and conflicting field values.
-- **Reversible Per-Metric Unit Conversion**: Applies explicit workorder unit conversion rules and exports `unit_conversion_map.json` + `cleaning_log.json`.
-- **100% Reconciled Data Quality Report**: Programmatically generates `data_quality_report.md` and audits every count against `cleaned_data.csv` and `result.json`.
+- Accurate encoding detection (`utf-8-sig`/`utf-8`/`utf-16`/`cp1252` vs `gb18030`), preamble/comment skipping, mojibake repair, and data-vs-reference table separation.
+- Coordinate-accurate `.xlsx` reading + multi-table `.csv`/`.tsv`/`.xlsx` concatenation with `_source_file` provenance.
+- Strict separation of true `0`, preserved `mean ± SD` aggregates, missing, `<LOD`/`ND`/`BDL`, sentinels (`-999`/`-9999`), non-numeric invalid, and QC bounds violations — zero silent imputation.
+- Exact `Decimal` SI dimensional unit conversion (wide & long-format `per_metric_rules`), ISO-8601 date normalization, and advisory Tukey IQR / MAD outlier flags.
+- Independent reconciliation & reversibility audit (`audit_cleaning_output.py`).
 
-## Directory Layout
-- `SKILL.md` — Agent instructions, guardrails, and Harbor runtime contract
-- `SUBMISSION.md` — Competition overview (好任务 / 好作品 / 好效果)
-- `GITHUB_URL.txt` — Public GitHub repository link
-- `references/cleaning-workorder-rules.md` — Sentinel taxonomy, unit conversion registry, and QC reconciliation rules
-- `scripts/inspect_cleaning_case.py` — Input/workorder/dictionary/encoding inspector
-- `scripts/run_cleaning_pipeline.py` — Workorder-driven cleaning & quality-report generator
-- `scripts/audit_cleaning_output.py` — Independent SHA-256, non-imputation, and count-reconciliation auditor
-- `examples/self_test.py` — Zero-dependency positive & negative self-test suite
-
-## Quick Self-Test
-```bash
-python3 examples/self_test.py
-```
+## Layout
+- `SKILL.md` — Workflow, guardrails, and `workorder_rules.json` schema
+- `SUBMISSION.md` — Competition submission statement (`好任务` / `好作品` / `好效果`)
+- `GITHUB_URL.txt` — Public GitHub link
+- `references/cleaning-workorder-rules.md` — Taxonomy & SI dimensional conversion guide
+- `scripts/inspect_cleaning_case.py` — Input/encoding/table-role profiler & XLSX reader
+- `scripts/run_cleaning_pipeline.py` — Workorder-driven cleaning & QC report engine
+- `scripts/audit_cleaning_output.py` — Independent SHA-256, reversibility, mojibake & reconciliation auditor
+- `examples/self_test.py` — Zero-dependency positive (wide CSV + long CSV + XLSX) & 4 negative guard tests

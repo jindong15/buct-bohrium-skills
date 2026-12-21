@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-inspect_cleaning_case.py — Profiles raw tabular inputs, encodings/BOM/delimiters,
-mojibake unit tokens, data dictionaries, per-metric QC rules, and explicit cleaning
-workorders for data-cleaning-qc-pipeline (challenge-a0e888fa).
+inspect_cleaning_case.py — v2 profiler for raw tabular inputs, encodings/BOM/delimiters,
+preamble/comment rows, mojibake tokens, coordinate-accurate XLSX sheets, data-vs-reference
+table classification, data dictionaries, per-metric QC rules, and explicit cleaning workorders
+for data-cleaning-qc-pipeline (challenge-a0e888fa).
 
 Pure Python 3.8+ stdlib. Never mutates input files; records SHA-256 checksums.
 """
@@ -21,8 +22,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 
-MOJIBAKE_PATTERNS = ("Âµ", "Î¼", "Â°", "Ã", "ï»¿", "â€“", "â€”")
-CANDIDATE_ENCODINGS = ("utf-8-sig", "utf-8", "gb18030", "cp1252", "latin-1")
+MOJIBAKE_PATTERNS = ("Âµ", "Î¼", "Â°", "Â±", "Ã—", "Ã", "ï»¿", "âˆ’", "â€“", "â€”", "â‰¤", "â‰¥")
+REF_NAME_RE = re.compile(r"(dict|dictionary|rule|workorder|schema|mapping|codebook|unit_rule|qc_rule|meta)", re.I)
+REF_HEADER_KEYS = {"column_name", "field_name", "field", "variable", "metric_name", "description", "allowed_min", "allowed_max", "target_unit", "rule"}
 
 
 def _sha256(path: Path) -> str:
@@ -50,35 +52,92 @@ def _extract_contract_keys(case_data: Dict[str, Any]) -> List[str]:
     return sorted(keys)
 
 
+def _cjk_char_ratio(text: str) -> float:
+    if not text:
+        return 0.0
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
+    return cjk / max(1, len(text))
+
+
+def _bad_ctrl_ratio(text: str) -> float:
+    if not text:
+        return 0.0
+    bad = sum(1 for ch in text if ord(ch) < 32 and ch not in ("\n", "\r", "\t")) + text.count("\ufffd")
+    return bad / max(1, len(text))
+
+
 def _decode_bytes(raw: bytes) -> Tuple[str, str, bool]:
+    """Decode bytes preferring UTF-8/UTF-16, then scoring CP1252/Latin-1 vs GB18030 accurately."""
     has_bom = raw.startswith(b"\xef\xbb\xbf")
-    for enc in CANDIDATE_ENCODINGS:
+    if has_bom:
         try:
-            text = raw.decode(enc)
-            return text, enc, has_bom
+            return raw.decode("utf-8-sig"), "utf-8-sig", True
         except UnicodeDecodeError:
-            continue
-    return raw.decode("latin-1", errors="replace"), "latin-1-fallback", has_bom
+            pass
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16"), "utf-16", False
+        except UnicodeDecodeError:
+            pass
+    try:
+        return raw.decode("utf-8"), "utf-8", False
+    except UnicodeDecodeError:
+        pass
+
+    # Compare gb18030 vs cp1252 carefully so CP1252 symbols (±, µ, °, –) don't turn into garbled CJK
+    cp_text = raw.decode("cp1252", errors="replace")
+    cp_sci_symbols = sum(cp_text.count(s) for s in ("±", "µ", "°", "–", "—", "×", "≤", "≥"))
+    gb_ok = False
+    gb_text = ""
+    try:
+        gb_text = raw.decode("gb18030")
+        gb_ok = True
+    except UnicodeDecodeError:
+        gb_ok = False
+
+    if gb_ok and _bad_ctrl_ratio(gb_text) <= 0.005:
+        gb_cjk = _cjk_char_ratio(gb_text)
+        # Prefer GB18030 only when it produces genuine CJK text and lacks isolated CP1252 scientific-symbol signature
+        if gb_cjk >= 0.03 and not (cp_sci_symbols >= 1 and gb_cjk < 0.05):
+            # Also reject sequences where GB18030 ate ASCII punctuation/newlines before CJK
+            if "\ufffd" not in gb_text and cp_text.count("Â") == 0:
+                return gb_text, "gb18030", False
+            if gb_cjk >= 0.08:
+                return gb_text, "gb18030", False
+
+    if _bad_ctrl_ratio(cp_text) <= 0.01:
+        return cp_text, "cp1252", False
+    return raw.decode("latin-1", errors="replace"), "latin-1", False
 
 
-def _detect_delimiter(sample_text: str, ext: str) -> str:
+def _detect_delimiter(lines: List[str], ext: str) -> str:
     if ext == ".tsv":
         return "\t"
-    lines = [ln for ln in sample_text.splitlines()[:20] if ln.strip()]
-    if not lines:
+    sample = [ln for ln in lines[:25] if ln.strip() and not ln.lstrip().startswith("#")]
+    if not sample:
         return ","
     try:
-        dialect = csv.Sniffer().sniff("\n".join(lines), delimiters=",;\t|")
+        dialect = csv.Sniffer().sniff("\n".join(sample), delimiters=",;\t|")
         return dialect.delimiter
     except Exception:
-        counts = {d: sum(ln.count(d) for ln in lines[:5]) for d in (",", ";", "\t", "|")}
+        counts = {d: sum(ln.count(d) for ln in sample[:8]) for d in (",", ";", "\t", "|")}
         best = max(counts.items(), key=lambda kv: kv[1])
         return best[0] if best[1] > 0 else ","
 
 
-def _read_xlsx_preview(path: Path) -> Dict[str, Any]:
+def _excel_col_index(cell_ref: str) -> Optional[int]:
+    m = re.match(r"^([A-Za-z]+)", cell_ref.strip())
+    if not m:
+        return None
+    idx = 0
+    for ch in m.group(1).upper():
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return idx - 1
+
+
+def read_xlsx_sheet(path: Path, sheet_name: Optional[str] = None) -> Tuple[List[str], List[List[str]], List[str]]:
+    """Coordinate-accurate pure-stdlib XLSX sheet reader (never shifts columns on skipped blanks)."""
     ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-    sheets: Dict[str, Dict[str, Any]] = {}
     with zipfile.ZipFile(path, "r") as zf:
         names = set(zf.namelist())
         shared: List[str] = []
@@ -93,51 +152,153 @@ def _read_xlsx_preview(path: Path) -> Dict[str, Any]:
             (n for n in names if re.match(r"^xl/worksheets/sheet\d+\.xml$", n)),
             key=lambda s: int(re.findall(r"\d+", s)[-1]),
         )
-        for idx, sf in enumerate(sheet_files):
-            sname = sheet_names[idx] if idx < len(sheet_names) and sheet_names[idx] else f"Sheet{idx + 1}"
-            root = ET.fromstring(zf.read(sf))
-            rows: List[List[str]] = []
-            for r in root.findall(f".//{ns}row"):
-                vals: List[str] = []
-                for c in r.findall(f"{ns}c"):
-                    t = c.attrib.get("t", "")
-                    if t == "inlineStr":
-                        el = c.find(f"{ns}is")
-                        vals.append("".join(el.itertext()) if el is not None else "")
+        if not sheet_files:
+            return [], [], []
+        chosen_idx = 0
+        if sheet_name and sheet_name in sheet_names:
+            chosen_idx = sheet_names.index(sheet_name)
+        sf = sheet_files[min(chosen_idx, len(sheet_files) - 1)]
+        root = ET.fromstring(zf.read(sf))
+        raw_rows: List[List[str]] = []
+        max_col = 0
+        for r_el in root.findall(f".//{ns}row"):
+            row_map: Dict[int, str] = {}
+            next_col = 0
+            for c_el in r_el.findall(f"{ns}c"):
+                cref = c_el.attrib.get("r", "")
+                cidx = _excel_col_index(cref)
+                if cidx is None:
+                    cidx = next_col
+                next_col = cidx + 1
+                t = c_el.attrib.get("t", "")
+                if t == "inlineStr":
+                    el = c_el.find(f"{ns}is")
+                    val = "".join(el.itertext()) if el is not None else ""
+                else:
+                    v_el = c_el.find(f"{ns}v")
+                    raw_v = v_el.text if (v_el is not None and v_el.text is not None) else ""
+                    if t == "s" and raw_v.isdigit() and int(raw_v) < len(shared):
+                        val = shared[int(raw_v)]
+                    elif t == "b":
+                        val = "TRUE" if raw_v == "1" else "FALSE"
                     else:
-                        v = c.find(f"{ns}v")
-                        raw = v.text if (v is not None and v.text is not None) else ""
-                        if t == "s" and raw.isdigit() and int(raw) < len(shared):
-                            vals.append(shared[int(raw)])
-                        else:
-                            vals.append(raw)
-                if any(x.strip() for x in vals):
-                    rows.append(vals)
-            headers = rows[0] if rows else []
-            sheets[sname] = {"row_count": max(0, len(rows) - 1), "headers": headers, "sample_rows": rows[1:6]}
+                        val = raw_v
+                row_map[cidx] = val
+                if cidx + 1 > max_col:
+                    max_col = cidx + 1
+            if any(str(v).strip() for v in row_map.values()):
+                row_list = [row_map.get(i, "") for i in range(max_col)]
+                raw_rows.append(row_list)
+
+        # Pad all rows to max_col
+        raw_rows = [r + [""] * max(0, max_col - len(r)) for r in raw_rows]
+        preamble: List[str] = []
+        hdr_pos = 0
+        while hdr_pos < len(raw_rows) and len([x for x in raw_rows[hdr_pos] if x.strip()]) <= 1 and len(raw_rows) > hdr_pos + 1:
+            preamble.append(" ".join(x.strip() for x in raw_rows[hdr_pos] if x.strip()))
+            hdr_pos += 1
+        if hdr_pos >= len(raw_rows):
+            return [], [], preamble
+        headers = raw_rows[hdr_pos]
+        # Trim trailing fully-empty header columns
+        while headers and not str(headers[-1]).strip():
+            headers.pop()
+        width = len(headers)
+        data_rows = [r[:width] + [""] * max(0, width - len(r)) for r in raw_rows[hdr_pos + 1 :]]
+        return headers, data_rows, preamble
+
+
+def _read_xlsx_preview(path: Path) -> Dict[str, Any]:
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    sheet_names: List[str] = []
+    with zipfile.ZipFile(path, "r") as zf:
+        if "xl/workbook.xml" in zf.namelist():
+            wb = ET.fromstring(zf.read("xl/workbook.xml"))
+            sheet_names = [s.attrib.get("name", "") for s in wb.findall(f".//{ns}sheet")]
+        if not sheet_names:
+            sheet_files = sorted(n for n in zf.namelist() if re.match(r"^xl/worksheets/sheet\d+\.xml$", n))
+            sheet_names = [f"Sheet{i+1}" for i in range(len(sheet_files))]
+    sheets: Dict[str, Dict[str, Any]] = {}
+    for sn in sheet_names:
+        headers, data_rows, preamble = read_xlsx_sheet(path, sn)
+        sheets[sn] = {
+            "row_count": len(data_rows),
+            "headers": headers,
+            "preamble_lines": preamble,
+            "sample_rows": data_rows[:5],
+        }
     return sheets
+
+
+def _classify_table_role(rel_path: str, headers: List[str]) -> str:
+    low_name = Path(rel_path).name.lower()
+    if REF_NAME_RE.search(low_name):
+        return "reference"
+    norm_hdrs = {re.sub(r"[\s\-]+", "_", h.strip().lower()) for h in headers if h.strip()}
+    if len(norm_hdrs & REF_HEADER_KEYS) >= 2:
+        return "reference"
+    return "data"
 
 
 def _profile_delimited(path: Path) -> Dict[str, Any]:
     raw = path.read_bytes()
     text, enc, has_bom = _decode_bytes(raw)
-    delim = _detect_delimiter(text, path.suffix.lower())
+    all_lines = text.splitlines()
+
+    # Detect leading # comment or single-column banner lines
+    preamble_lines: List[str] = []
+    data_start_idx = 0
+    while data_start_idx < len(all_lines):
+        ln = all_lines[data_start_idx]
+        if not ln.strip():
+            data_start_idx += 1
+            continue
+        if ln.lstrip().startswith("#"):
+            preamble_lines.append(ln.strip())
+            data_start_idx += 1
+            continue
+        break
+
+    delim = _detect_delimiter(all_lines[data_start_idx:], path.suffix.lower())
+    # Skip single-column title banner before real multi-column header
+    while data_start_idx + 1 < len(all_lines):
+        cur_ln = all_lines[data_start_idx]
+        nxt_ln = all_lines[data_start_idx + 1]
+        if cur_ln.count(delim) == 0 and nxt_ln.count(delim) >= 1:
+            preamble_lines.append(cur_ln.strip())
+            data_start_idx += 1
+        else:
+            break
+
+    sliced_text = "\n".join(all_lines[data_start_idx:])
     mojibake_hits = [p for p in MOJIBAKE_PATTERNS if p in text]
-    reader = csv.reader(io.StringIO(text), delimiter=delim)
+    reader = csv.reader(io.StringIO(sliced_text), delimiter=delim)
     rows = [r for r in reader if any(cell.strip() for cell in r)]
     headers = rows[0] if rows else []
     data_rows = rows[1:] if len(rows) > 1 else []
-    ragged_rows = [i + 2 for i, r in enumerate(data_rows) if len(r) != len(headers)]
+    ragged_rows = [i + data_start_idx + 2 for i, r in enumerate(data_rows) if len(r) != len(headers)]
     return {
         "encoding": enc,
         "has_utf8_bom": has_bom,
         "delimiter": delim,
+        "header_row_index": data_start_idx,
+        "preamble_lines": preamble_lines,
         "mojibake_markers": mojibake_hits,
         "headers": headers,
         "row_count": len(data_rows),
         "ragged_row_numbers": ragged_rows[:25],
         "sample_rows": data_rows[:5],
     }
+
+
+def _extract_required_outputs(case_data: Dict[str, Any], task_md: str) -> List[str]:
+    blob = f"{task_md}\n{json.dumps(case_data, ensure_ascii=False)}"
+    out: List[str] = []
+    for m in re.finditer(r"(/app/output/[A-Za-z0-9_.\-/]+)", blob):
+        p = m.group(1).rstrip(".,;)`\"'")
+        if p not in out:
+            out.append(p)
+    return out
 
 
 def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
@@ -165,17 +326,22 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
             prof["file"] = rel
             prof["path"] = str(p.resolve())
             prof["sha256"] = raw_checksums[rel]
+            prof["format"] = ext.lstrip(".")
+            prof["role"] = _classify_table_role(rel, prof["headers"])
             tabular_files.append(prof)
             if prof["row_count"] == 0:
                 warnings.append(f"Tabular file {rel} has 0 data rows.")
         elif ext == ".xlsx":
             try:
                 sheets = _read_xlsx_preview(p)
+                first_headers = next((v["headers"] for v in sheets.values()), [])
+                role = _classify_table_role(rel, first_headers)
                 tabular_files.append({
                     "file": rel,
                     "path": str(p.resolve()),
                     "sha256": raw_checksums[rel],
                     "format": "xlsx",
+                    "role": role,
                     "sheets": sheets,
                 })
             except Exception as exc:
@@ -191,14 +357,20 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                 "file": rel,
                 "path": str(p.resolve()),
                 "kind": ext.lstrip("."),
-                "excerpt": p.read_text(encoding="utf-8", errors="replace")[:12000],
+                "excerpt": p.read_text(encoding="utf-8", errors="replace")[:16000],
             })
+
+    data_tables = [t["file"] for t in tabular_files if t.get("role") == "data"]
+    ref_tables = [t["file"] for t in tabular_files if t.get("role") == "reference"]
 
     profile = {
         "case_id": str(case_data.get("case_id") or case_data.get("id") or ""),
         "input_dir": str(input_dir.resolve()),
         "output_contract_keys": _extract_contract_keys(case_data),
+        "required_output_files": _extract_required_outputs(case_data, task_md),
         "raw_checksums": raw_checksums,
+        "data_tables": data_tables,
+        "reference_tables": ref_tables,
         "tabular_files": tabular_files,
         "rule_docs": rule_docs,
         "case_metadata": {
@@ -207,9 +379,10 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                 "case_id", "title", "description", "primary_keys", "key_columns",
                 "dictionary", "data_dictionary", "unit_rules", "qc_rules",
                 "workorder", "cleaning_workorder", "sentinel_values", "keep_policy",
+                "metric_column", "per_metric_rules", "date_columns", "input_file", "input_files",
             }
         },
-        "task_md_excerpt": task_md[:4000],
+        "task_md_excerpt": task_md[:5000],
         "warnings": warnings,
     }
     (out_dir / "cleaning_profile.json").write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -217,17 +390,19 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     digest_lines = [
         f"# Data Cleaning & QC Case Profile (`case_id={profile['case_id']}`)",
         f"- Required `output_contract` keys: `{profile['output_contract_keys']}`",
+        f"- Required output files: `{profile['required_output_files']}`",
+        f"- Data tables: `{data_tables}` | Reference tables: `{ref_tables}`",
         f"- Raw files hashed: `{len(raw_checksums)}`",
         "\n## Tabular Files",
     ]
     for tf in tabular_files:
         if tf.get("format") == "xlsx":
-            digest_lines.append(f"- `{tf['file']}` (xlsx): sheets={list(tf['sheets'].keys())}")
+            digest_lines.append(f"- `{tf['file']}` (xlsx, role=`{tf['role']}`): sheets={list(tf['sheets'].keys())}")
         else:
             digest_lines.append(
-                f"- `{tf['file']}`: enc=`{tf['encoding']}`, bom=`{tf['has_utf8_bom']}`, "
-                f"delim=`{tf['delimiter']}`, rows=`{tf['row_count']}`, mojibake=`{tf['mojibake_markers']}`, "
-                f"headers={tf['headers'][:10]}"
+                f"- `{tf['file']}` (role=`{tf['role']}`): enc=`{tf['encoding']}`, bom=`{tf['has_utf8_bom']}`, "
+                f"delim=`{tf['delimiter']}`, preamble={len(tf.get('preamble_lines') or [])}, "
+                f"rows=`{tf['row_count']}`, mojibake=`{tf['mojibake_markers']}`, headers={tf['headers'][:12]}"
             )
     digest_lines.append("\n## Dictionary / Rule / Workorder Files")
     for rd in rule_docs:
@@ -248,7 +423,8 @@ def main() -> int:
     prof = inspect_case(Path(args.input_dir), Path(args.out_dir))
     print(json.dumps({
         "case_id": prof["case_id"],
-        "tabular_files": len(prof["tabular_files"]),
+        "data_tables": prof["data_tables"],
+        "reference_tables": prof["reference_tables"],
         "rule_docs": len(prof["rule_docs"]),
         "warnings": prof["warnings"],
     }, ensure_ascii=False, indent=2))
