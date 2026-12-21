@@ -1,22 +1,22 @@
-# Statistical Decision & Interpretation Rules
+# Statistical Decision & Interpretation Rules (v2)
 
 ## 1. Assumption Diagnostics & Method Selection Matrix
-| Design | Assumption Check | Primary Parametric Method | Non-Parametric / Robust Method | Required Effect Size |
+| Design | Assumption Check | Primary Parametric Method | Robust / Non-Parametric Method | Required Effect Size |
 |---|---|---|---|---|
-| 2 Independent Groups | Normality (`p >= 0.05` & `n >= 10` or `|skew| < 1.5`) + Variance homogeneity | Welch's two-sample t-test (default over Student's t for variance robustness) | Mann-Whitney U (rank-sum) | Cohen's d, Hedges' g, Cliff's delta |
-| >=3 Independent Groups | Groupwise normality + Levene / Brown-Forsythe variance test | One-way ANOVA (`F`, `df1`, `df2`) | Kruskal-Wallis `H` (`df = k - 1`) | Eta-squared (`eta^2`), Epsilon-squared (`eps^2`) |
-| Post-hoc Pairwise (>=3 Groups) | Triggered whenever >=3 groups compared | Pairwise Welch's t-test | Pairwise Mann-Whitney U | Pairwise Hedges' g + Holm-Bonferroni & BH-FDR adjusted p-values |
-| 2 Continuous Variables | Linearity / bivariate outliers | Pearson `r` + OLS regression (`slope`, `intercept`, `R^2`) | Spearman rank correlation `rho` | `r`, `rho`, `R^2` + 95% CI |
+| 2 Independent Groups | Normality + Variance homogeneity | Welch's two-sample t-test | Mann-Whitney U | `Cohen's d`, `Hedges' g`, `Cliff's delta` |
+| >=3 Independent Groups | Groupwise normality + Levene / Brown-Forsythe | Equal var: Classical ANOVA; Unequal var: **Welch's One-Way ANOVA** | Kruskal-Wallis `H` | `eta^2`, `omega^2`, `epsilon^2` + Holm/BH-FDR post-hoc |
+| Multi-Feature Screening | Groupwise assumptions per feature (up to 20) | ANOVA / Welch ANOVA | Kruskal-Wallis | `eta^2`, `omega^2`, `epsilon^2` + Holm/BH-FDR omnibus |
+| Continuous Multivariable | Linearity, outliers, collinearity (`VIF >= 10`) | Pearson `r` + **Multivariable OLS** (`X^T X b = X^T y`) | Spearman `rho` | `r`, `rho`, `R^2`, `adj_R^2`, `std_beta`, `VIF` + BH-FDR |
+| Paired Design | Normality of differences `post - pre` | Paired t-test | Wilcoxon signed-rank | `Cohen's dz`, matched-pairs rank-biserial `r_rb` |
+| Categorical Contingency | Minimum expected cell count (`< 5`) | Chi-square independence | `2×2` Fisher's exact test (`lgamma`) | `Cramér's V`, `Odds Ratio` + 95% CI |
 
-## 2. Exact Duplicate & Edge-Case Handling
-- **Exact duplicate rows** (common in attributed scientific snapshots such as UCI Concrete `1030` rows with `25` exact duplicates or Iris `150` bezdek variant with `1` exact duplicate):
-  - Never silently drop rows without logging.
-  - Report exact duplicate count and run sensitivity analysis comparing `all_rows` vs `exact_duplicates_removed`.
-- **Small sample size (`n < 5` per group)**: Mark normality checks as underpowered, prefer exact/rank-based interpretation, and log uncertainty.
-- **Zero variance within any group (`sd == 0`)**: Guard against division by zero in t/F/Cohen's d, emit explicit `zero_variance_guard` flag, and fall back to non-parametric rank comparison.
-- **High missingness (`> 20%` in a column)**: Report exact missingness rate and listwise vs available-case `n` explicitly; never replace missing values with `0`.
+## 2. Sensitivity Analysis Protocol
+- **Exact Duplicates** (e.g., UCI Concrete 1030, Iris 150 bezdek): report counts and compare `Full Sample` vs `Deduplicated`.
+- **Target IQR Outliers**: keep intact in primary sample and run `Outlier-Trimmed` comparison marking conclusion `ROBUST` vs `SENSITIVE`.
+- **Pure-stdlib Accuracy**: compute `t_crit` via binary search over `_t_two_sided_p` (no hardcoded `2.086`!).
+- **Chart Recommendations**: tie plot type to design (box+violin+jitter+95%CI, observed-vs-predicted+residual Q-Q, slopegraph, mosaic).
 
 ## 3. Interpretation Guardrails
-1. **Statistical vs Practical Significance**: Always evaluate both `p`-value and effect size magnitude (`|g| < 0.2` negligible, `0.2–0.5` small, `0.5–0.8` medium, `>= 0.8` large; `eta^2`: `0.01` small, `0.06` medium, `0.14` large). With large `n` (e.g., `n = 1030`), tiny differences can yield `p < 0.001` despite negligible practical impact.
-2. **Confidence Interval Semantics**: A 95% CI estimates uncertainty in the population parameter (e.g., mean or mean difference), NOT the range containing 95% of individual observations.
-3. **Observational vs Causal Claims**: Unless randomized intervention design is confirmed in source materials, state associations rather than causal proof.
+1. Distinguish statistical significance (`p`) from practical significance (`Hedges' g`, `eta^2`, `omega^2`, `R^2`, `Cramér's V`, 95% CI width).
+2. A 95% CI estimates uncertainty of the population parameter, NOT the spread of 95% of individuals.
+3. Observational snapshots do not establish causation without randomized intervention.

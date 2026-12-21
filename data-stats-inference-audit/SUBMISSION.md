@@ -1,23 +1,23 @@
-# 统计分析与结果解读 Skill 提交说明（`data-stats-inference-audit`）
+# 统计分析与结果解读 Skill 提交说明（`data-stats-inference-audit`, v2）
 
 ## 好任务
-科研人员拿到实验记录、临床随访表或 SQLite 数据库快照后，核心诉求不仅是“算出一个 p 值”，而是要回答：数据是否存在缺失值、异常值与完全重复记录？数据分布与方差齐性是否满足参数检验前提？三组以上比较是否做了多重比较校正？差异的效应量和 95% 置信区间有多大？统计显著是否等于科研上的实际意义？现有基础 Agent 往往跳过数据字典与假设检验直接套用 t 检验、只报 p 值不报效应量与置信区间、静默忽略或静默删掉重复样本，且难以稳定复算 SQLite 数据库与大型真实表。本课题聚焦“假设先验校验—方法自动路由—效应量与置信区间绑定—重复敏感性分析—审慎科研解读”的全链路可复核统计 Skill。
+在真实科研数据分析中，常见问题不是“算不出 p 值”，而是误选字典/元数据表、忽视重复记录与异常值、跳过正态性与方差齐性检验直接套参数检验、多组/多特征/多相关性比较不做多重校正、连续多变量缺少多元 OLS 与共线性诊断（VIF）、忽略配对与列联表设计，以及报告只给裸 p 值而缺失效应量、准确置信区间、图表建议与“统计显著 vs 实际意义”区分。本课题提供零第三方依赖（兼容可选 `scipy.stats`）、可直接读取真实 SQLite 与 CSV/TSV/XLSX 的可复跑统计推断与审计流水线。
 
 ## 好作品
-`data-stats-inference-audit` 是一套原生支持 **SQLite 数据库（`.db`/`.sqlite`/`.sqlite3`）** 及 CSV/TSV/JSON/XLSX 表格的科研统计分析与审计 Skill，零第三方硬依赖（纯 Python 3.8+ 标准库即可完整运行，在安装 `scipy` 时自动升级至精确 Shapiro-Wilk/Levene/t/F/Mann-Whitney/Kruskal-Wallis 引擎）：
-1. **数据源与数据库探查（`scripts/inspect_stats_case.py`）**：通过 `sqlite3` 遍历 `sqlite_master` 与 `PRAGMA table_info` 检查全部表结构、行数、空值数、完全重复行数及零方差/高缺失风险列，输出 `stats_profile.json` 与 `stats_digest.md`。
-2. **假设校验与推断引擎（`scripts/run_statistical_analysis.py`）**：
-   - 计算完整描述统计（`n`、缺失数、均值、标准差、中位数、IQR、分位数、偏度、超额峰度、IQR/修正 Z-score 异常计数）；
-   - 自动执行正态性与方差齐性检验，按组数与前提自动路由（2 组：Welch t 检验 / Mann-Whitney U + Cohen's d / Hedges' g / Cliff's delta；>=3 组：单因素 ANOVA / Kruskal-Wallis H + $\eta^2$ / $\varepsilon^2$ + **Holm-Bonferroni 与 BH-FDR** 事后两两校正；连续变量：Pearson r / Spearman $\rho$ / OLS $R^2$）；
-   - 为关键估计同时给出解析与确定性 `seed=42` 自助法 95% 置信区间；
-   - 发现完全重复行时自动输出“全量 vs 去重”敏感性对照结果，绝不静默删行；
-   - 输出 `statistical_results.json`、区分统计显著与实际意义的 `statistical_report.md` 及 Harbor `result.json`。
-3. **统计规范与契约验证器（`scripts/validate_stats_result.py`）**：独立核验假设检验记录、效应量、95% 置信区间、多重比较校正、重复敏感性、实际意义区分及 `case_id`/`output_contract` 完整性。
-
-适用条件：结构化实验/观测数据的描述统计、组间比较、相关性/线性回归分析与结果解读；不替代因果推断建模、复杂生存分析或专业实验样本量事前估算。
+v2 围绕真实数据集快照与 SQLite 数据库（如多元连续回归、多特征多组比较、配对与列联表）完成全链路升级：
+1. **表角色分类与快照校验（`scripts/inspect_stats_case.py`）**：自动区分 `data` 表与 `reference`/`dictionary` 表（优先选择最大行数数据表，防止误分析字典表）；内置坐标精确纯标准库 `.xlsx` 解析器；在 SQLite 与 CSV 并存时自动输出 `snapshot_parity` 行数与列重合度核查。
+2. **全设计假设检验与敏感性引擎（`scripts/run_statistical_analysis.py`）**：
+   - 修复补齐 `--corr-cols`、`--target-cols`、`--paired-cols`、`--contingency-cols`、`--alpha` 全部参数；以二分求根 `_t_ppf_975(df)` 替代小样本硬编码临界值；
+   - 多组比较：同时输出 Classical One-Way ANOVA（含 `eta^2` 与 `omega^2`）、**Welch's One-Way ANOVA**、Kruskal-Wallis（`epsilon^2`）、Holm/BH-FDR 事后两两比较及多特征筛选（最多 20 个数值特征）；
+   - 连续多变量：相关分析（最多 20 个预测变量，附 Holm/BH-FDR 校正）+ **纯标准库多元 OLS 回归**（主元高斯-约旦求逆，含奇异保护、`R^2`/`adj_R^2`/`RMSE`/`F`、`beta`/`std_beta`/`SE`/`t`/`p_bh_fdr`/`95% CI` 与辅助回归 **`VIF`**）；
+   - 配对与列联表：Paired t-test（`Cohen's dz`）+ Wilcoxon 符号秩检验；卡方检验（`Cramér's V`）+ `2×2` log-gamma Fisher 精确检验与 Odds Ratio `95% CI`；
+   - 报告内置 **Full Sample vs Deduplicated vs Outlier-Trimmed** 并排敏感性对照表、`chart_recommendations` 与语义化 `result.json` 字段映射。
+3. **独立方法学审计器（`scripts/validate_stats_result.py`）**：校验无 `NaN`/`Infinity`、有限合法 `95% CI`（`lo <= hi`）、假设检验与效应量完备、多组与多相关性多重校正、连续多变量 OLS/VIF、敏感性表在报告中真实呈现、`chart_recommendations` 及 Harbor `output_contract` 合规。
 
 ## 好效果
-相较基础 Agent 的单次即兴脚本，本 Skill 在三个维度提供可复核提升：
-1. **原生 SQLite + 重复敏感性全透明**：直接读取真实 SQLite 数据库与大样本快照，显式汇报并对比完全重复行对估计量与 p 值的影响。
-2. **方法误用零容忍**：强制先查正态性与方差齐性再路由参数/非参数检验，多组比较强制附带 Holm-Bonferroni 与 BH-FDR 校正，杜绝“裸 p 值”报告。
-3. **本地端到端自测（`examples/self_test.py`）**：在真实临时 SQLite `.db`（含完全重复记录、3 组分类与连续特征）和 CSV 测试集上全流程跑通并验证 `rc=0`；负向测试构造缺失效应量与缺失假设检验记录的残缺输出，被 `validate_stats_result.py` 准确拦截（`rc=1`）。正式案例评测表现以平台实际运行结果为准。
+通过 `examples/self_test.py` 在临时沙盒完成零外部依赖验证（3 组正向 + 3 项负向）：
+- **正向 A（含 `data_dictionary` 干扰表与 2 条完全重复的 3 组 SQLite 库）**：自动跳过字典表选定主数据表，输出 Classical/Welch ANOVA（`omega^2`）、Kruskal-Wallis、Holm/BH-FDR 事后比较、多特征筛选与去重敏感性对照表，通过 `rc=0` 审计；
+- **正向 B（含 3 预测变量、重复行与离群点的连续多元 CSV）**：输出多元 OLS（`R^2`、`adj_R^2`、`VIF`、`95% CI`）、相关性 BH-FDR 校正、离群点敏感性与图表建议，通过 `rc=0` 审计；
+- **正向 C（配对 + `2×2` 列联表数据集）**：输出 Paired t-test（`Cohen's dz`）、Wilcoxon、卡方、`2×2` Fisher 精确检验、`Cramér's V` 与 OR `95% CI`，通过 `rc=0` 审计；
+- **3 项负向拦截**：剥离效应量/假设检验、移除“统计显著 vs 实际意义”区分表述、以及存在重复行却缺失去重敏感性分析，均被 `validate_stats_result.py` 精确拦截（`rc=1`）。
+以上仅报告本地自测验证结果，正式得分以平台 Harbor 固定案例评测为准。

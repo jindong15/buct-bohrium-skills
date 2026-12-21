@@ -1,15 +1,20 @@
 # data-stats-inference-audit
 
-Reproducible, assumption-checked scientific statistical analysis and interpretation Skill supporting both tabular files (CSV/TSV/JSON/XLSX) and actual SQLite databases (`.db`/`.sqlite`/`.sqlite3`) (`challenge-c0e1e220`).
+Auditable, assumption-verified statistical analysis and scientific interpretation Skill for SQLite databases and CSV/TSV/XLSX snapshots (`challenge-c0e1e220`, v2). Pure Python 3.8+ stdlib with optional `scipy.stats`.
 
 ## Key Capabilities
-- **Native SQLite + Tabular Profiling**: Inspects `sqlite_master`, `PRAGMA table_info`, row counts, NULL rates, zero-variance flags, and exact duplicate counts.
-- **Automatic Assumption Checking & Test Routing**: Normality + variance homogeneity diagnostics route between Welch's t-test / Mann-Whitney U (2 groups) and One-Way ANOVA / Kruskal-Wallis H (>=3 groups) with Holm-Bonferroni & BH-FDR post-hoc corrections.
-- **Effect Sizes & 95% CIs on Every Inference**: Cohen's d, Hedges' g, Cliff's delta, eta-squared, epsilon-squared, Pearson r, Spearman rho, OLS R^2, plus analytic & deterministic `seed=42` bootstrap 95% CIs.
-- **Exact Duplicate Sensitivity Analysis**: Explicitly compares full vs deduplicated estimates whenever exact duplicate rows exist—never silently dropping data.
-- **Pure-Stdlib + Optional `scipy.stats` Engine**: Runs reliably with zero external dependencies and auto-upgrades to `scipy.stats` when installed.
+- Data-vs-reference table separation, coordinate-accurate `.xlsx` reading, and SQLite-vs-CSV snapshot parity checks.
+- Accurate `t_crit` 95% CIs, Classical & Welch One-Way ANOVA (`eta^2`, `omega^2`), Kruskal-Wallis (`epsilon^2`), multi-feature omnibus screening, and Holm/BH-FDR post-hoc tests.
+- Pure-stdlib Multivariable OLS regression (`R^2`, `adj_R^2`, `RMSE`, `F`, `beta`, `std_beta`, `SE`, `t`, `p_bh_fdr`, `95% CI`, `VIF`) + correlation BH-FDR.
+- Paired t-test / Wilcoxon signed-rank and Chi-square / `2×2` Fisher exact test + Cramér's V + Odds Ratio 95% CI.
+- Side-by-side sensitivity table (`Full Sample` vs `Deduplicated` vs `Outlier-Trimmed`), `chart_recommendations`, and independent methodological rigor validation.
 
-## Quick Self-Test
-```bash
-python3 examples/self_test.py
-```
+## Layout
+- `SKILL.md` — Workflow, CLI flags, and Harbor runtime contract
+- `SUBMISSION.md` — Competition statement (`好任务` / `好作品` / `好效果`)
+- `GITHUB_URL.txt` — Public GitHub link
+- `references/statistical-decision-rules.md` — Decision matrix and interpretation guardrails
+- `scripts/inspect_stats_case.py` — SQLite/CSV/TSV/XLSX profiler & parity checker
+- `scripts/run_statistical_analysis.py` — Assumption-checked inference & sensitivity engine
+- `scripts/validate_stats_result.py` — Independent rigor & contract validator
+- `examples/self_test.py` — Zero-dependency 3-positive + 3-negative self-test suite

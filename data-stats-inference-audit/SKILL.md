@@ -1,45 +1,45 @@
 ---
 name: data-stats-inference-audit
-description: Auditable statistical analysis, assumption-checked hypothesis testing, effect-size & 95% CI computation, multiple-testing correction, and scientific interpretation for tabular files (CSV/TSV/JSON/XLSX) and actual SQLite databases (.db/.sqlite/.sqlite3). Includes exact-duplicate sensitivity analysis and pure-stdlib + optional scipy.stats execution.
+description: Auditable statistical analysis, assumption-checked hypothesis testing, Welch/Classical ANOVA (eta^2, omega^2), Kruskal-Wallis, multi-feature screening, multivariable OLS regression with VIF collinearity diagnostics, paired t/Wilcoxon, chi-square/Fisher exact contingency, effect sizes & accurate 95% CIs, Holm/BH-FDR multiplicity adjustment, duplicate & outlier sensitivity tables, and chart recommendations for SQLite (.db/.sqlite/.sqlite3) and CSV/TSV/XLSX datasets (challenge-c0e1e220, v2).
 ---
 
-# Statistical Analysis & Scientific Interpretation (`data-stats-inference-audit`)
+# Statistical Analysis & Scientific Interpretation (`data-stats-inference-audit` — v2)
 
-Perform reproducible, assumption-verified statistical inference on real scientific datasets—including SQLite databases (`.db`/`.sqlite`/`.sqlite3`) and delimited/spreadsheet snapshots—delivering descriptive statistics, assumption checks, appropriate parametric/non-parametric tests, effect sizes, 95% confidence intervals, multiple-comparison corrections, duplicate-sensitivity checks, and clear scientific interpretation distinguishing statistical vs practical significance.
+Performs reproducible, assumption-verified statistical inference on SQLite databases (`.db`/`.sqlite`/`.sqlite3`) and CSV/TSV/XLSX snapshots, delivering complete effect sizes, accurate 95% CIs, multiplicity adjustments, multivariable OLS + VIF, paired/contingency tests, side-by-side duplicate & outlier sensitivity tables, chart recommendations, and honest scientific interpretation.
 
 ## Hard Guardrails
-1. **Inspect Real Data Sources First (Including SQLite)**: Always inspect `/input/case.json`, `/input/task.md`, data dictionaries, and actual SQLite tables (`sqlite_master`, `PRAGMA table_info`) or CSV/TSV/JSON/XLSX files before running any test. Never assume dataset schema, units, or row counts from prose labels.
-2. **Never Silently Drop Rows or Ignore Exact Duplicates**: Report total rows, missing counts per variable, exact duplicate counts, and outlier counts explicitly. When exact duplicate rows exist (e.g., attributed UCI Concrete 1030, Iris 150 bezdek variant), run **both primary and deduplicated sensitivity analyses** so reviewers can verify impact.
-3. **Always Verify Assumptions Before Choosing Parametric vs Non-Parametric Tests**:
-   - Check normality per group (Shapiro-Wilk when `scipy.stats` is installed, else skewness/kurtosis Jarque-Bera fallback) and variance homogeneity (Levene / Brown-Forsythe test).
-   - Route automatically: 2 groups -> Welch's t-test vs Mann-Whitney U; >=3 groups -> One-way ANOVA vs Kruskal-Wallis H + **Holm-Bonferroni** and **Benjamini-Hochberg FDR** pairwise post-hoc p-values. Never misuse two-sample t-tests on >=3 groups without multiplicity control.
-4. **Never Report Bare p-Values**: Every inferential result MUST pair test statistic, degrees of freedom (when applicable), exact p-value, **effect size** (Cohen's d / Hedges' g / Cliff's delta / eta-squared / Spearman rho / R^2), and **95% confidence interval** (analytic + deterministic `seed=42` bootstrap).
-5. **Interpret Honestly**: Distinguish **statistical significance** from **practical/scientific significance**, never misstate a 95% CI as an individual observation range, never write `p < 0.05` as "proves causation", and flag small-n (`n < 5`), zero-variance groups, high missingness, or unstated measurement units.
+1. **Inspect Real Sources First (Data vs. Reference)**: Separate `data` tables from `reference`/`dictionary` tables (never analyze a `data_dictionary` table by accident) and cross-check SQLite-vs-CSV snapshot parity.
+2. **Never Silently Drop Duplicates or Outliers**: When exact duplicates or IQR outliers exist, report counts explicitly and run **side-by-side sensitivity analyses** (`Full Sample` vs `Deduplicated` vs `Outlier-Trimmed`).
+3. **Verify Assumptions & Match Test to Design**:
+   - 2 independent groups -> Welch's t-test vs Mann-Whitney U (`Hedges' g`, `Cliff's delta`).
+   - `>=3` independent groups -> Classical ANOVA (`eta^2`, `omega^2`), Welch's One-Way ANOVA, Kruskal-Wallis (`epsilon^2`) + Holm-Bonferroni & BH-FDR post-hoc + multi-feature screening (up to 20 features).
+   - Continuous multivariable -> Pearson `r`, Spearman `rho` (with Holm/BH-FDR) + **Multivariable OLS (`R^2`, `adj_R^2`, `RMSE`, `F`, `beta`, `std_beta`, `SE`, `t`, `p_bh_fdr`, `95% CI`, `VIF`)**.
+   - Paired -> Paired t-test (`Cohen's dz`) vs Wilcoxon signed-rank (`r_rb`).
+   - Contingency -> Chi-square (`Cramér's V`) + `2×2` Fisher's exact test & Odds Ratio `95% CI`.
+4. **Never Report Bare p-Values**: Every test carries statistic, df, exact p-value, effect size, and finite 95% CI (analytic with accurate `t_crit` + deterministic `seed=42` bootstrap).
+5. **Interpret Honestly**: Distinguish statistical vs practical significance, never treat a 95% CI as an individual range, never claim causation from observational snapshots, and disclose missing `scipy` approximations honestly.
 
 ## Mandatory 3-Step Execution Workflow
 
-### Step 1: Inspect Case, Data Dictionary & SQLite/CSV Tables
+### Step 1 — Inspect Case, SQLite Tables & Snapshot Parity
 ```bash
 python3 /skills/weekly-skill/scripts/inspect_stats_case.py \
   --input-dir /input \
   --out-dir /app/work/stats
 ```
-Generates `/app/work/stats/stats_profile.json` and `/app/work/stats/stats_digest.md` listing every SQLite table, schema, row count, NULL count, exact duplicate count, numeric vs categorical columns, and Harbor `output_contract` fields.
+Read `/app/work/stats/stats_digest.md` and `references/statistical-decision-rules.md`.
 
-### Step 2: Run Assumption-Checked Statistical Analysis & Sensitivity Check
+### Step 2 — Run Assumption-Checked Statistical Analysis & Sensitivity Suite
 ```bash
 python3 /skills/weekly-skill/scripts/run_statistical_analysis.py \
   --profile /app/work/stats/stats_profile.json \
   --out-dir /app/output \
   --seed 42
 ```
-Optional explicit targeting flags: `--table <sqlite_table>`, `--group-col <col>`, `--target-col <col>`, `--corr-cols <c1,c2>`. If omitted, the script automatically infers the primary grouping and outcome variables from the task metadata/schema and analyzes all numeric features.
-Emits:
-- `/app/output/statistical_results.json` (complete machine-readable tables, assumption tests, primary + sensitivity tests, effect sizes, 95% CIs, post-hoc adjusted p-values, runtime provenance & seed)
-- `/app/output/statistical_report.md` (publication-ready scientific interpretation distinguishing statistical vs practical significance, limitations, and exact duplicate sensitivity)
-- `/app/output/result.json` (Harbor contract-compliant output with `case_id`, `status`, `sources`, `uncertainty`, `change_records`)
+Optional targeting flags: `--table <name>`, `--group-col <col>`, `--target-col <col>`, `--target-cols <ALL|c1,c2>`, `--corr-cols <x1,x2>`, `--paired-cols <pre,post>`, `--contingency-cols <c1,c2>`, `--alpha 0.05`.
+Emits `statistical_results.json`, `statistical_report.md` (with side-by-side Sensitivity Table & Chart Recommendations), and semantically mapped `result.json`.
 
-### Step 3: Independent Statistical Rigor & Contract Validation
+### Step 3 — Independent Statistical Rigor & Contract Validation
 ```bash
 python3 /skills/weekly-skill/scripts/validate_stats_result.py \
   --profile /app/work/stats/stats_profile.json \
@@ -49,9 +49,9 @@ python3 /skills/weekly-skill/scripts/validate_stats_result.py \
   --case /input/case.json \
   --out-audit /app/work/stats/stats_audit.json
 ```
-Exit code `0` verifies: assumption checks present, effect sizes & 95% CIs attached to every test, multiplicity adjustment applied whenever >=3 groups are compared, duplicate sensitivity documented when exact duplicates exist, practical vs statistical significance explicitly addressed, and all Harbor `output_contract` fields satisfied.
+Exit code `0` verifies assumptions, effect sizes, finite 95% CIs, multiplicity adjustments, multivariable OLS/VIF (when applicable), duplicate sensitivity table, `chart_recommendations`, practical-vs-statistical interpretation, and Harbor `output_contract` compliance.
 
 ## Resources
-- Statistical decision tree & effect-size formulas: `references/statistical-decision-rules.md`
+- Statistical decision matrix: `references/statistical-decision-rules.md`
 - Scripts: `scripts/inspect_stats_case.py`, `scripts/run_statistical_analysis.py`, `scripts/validate_stats_result.py`
-- End-to-end self-test (SQLite + CSV + negative test): `examples/self_test.py`
+- End-to-end self-test: `examples/self_test.py`

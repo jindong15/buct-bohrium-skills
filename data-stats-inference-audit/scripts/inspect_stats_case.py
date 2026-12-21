@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-inspect_stats_case.py — Profiles actual SQLite databases (.db/.sqlite/.sqlite3)
-and tabular files (CSV/TSV/JSON/XLSX) for data-stats-inference-audit (challenge-c0e1e220).
+inspect_stats_case.py — v2 profiler for SQLite databases (.db/.sqlite/.sqlite3)
+and tabular files (CSV/TSV/XLSX) for data-stats-inference-audit (challenge-c0e1e220).
 
-Pure Python 3.8+ stdlib (uses builtin sqlite3). Computes table schemas, row counts,
-NULL counts, exact duplicate counts, zero-variance flags, and Harbor output_contract keys.
+Pure Python 3.8+ stdlib (uses builtin sqlite3 + coordinate-accurate zipfile XLSX reader).
+Classifies data tables vs reference/dictionary tables, checks SQLite-vs-CSV snapshot parity,
+and records row/NULL/duplicate/zero-variance profiles and Harbor output_contract keys.
 """
 
 from __future__ import annotations
@@ -17,11 +18,15 @@ import json
 import math
 import re
 import sqlite3
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 
 MISSING_STRS = {"", "na", "n/a", "null", "none", "nan", "-", "--"}
+REF_NAME_RE = re.compile(r"(dict|dictionary|meta|schema|codebook|rule|readme|provenance|note)", re.I)
+REF_HDR_KEYS = {"column_name", "field_name", "field", "variable", "description", "unit", "data_type", "role"}
 
 
 def _sha256(path: Path) -> str:
@@ -64,6 +69,81 @@ def _to_float(v: Any) -> Optional[float]:
         return None
 
 
+def _classify_role(name: str, columns: List[str]) -> str:
+    if REF_NAME_RE.search(Path(name).name.lower()):
+        return "reference"
+    norm = {re.sub(r"[\s\-]+", "_", c.strip().lower()) for c in columns if c.strip()}
+    if len(norm & REF_HDR_KEYS) >= 2:
+        return "reference"
+    return "data"
+
+
+def _excel_col_index(cell_ref: str) -> Optional[int]:
+    m = re.match(r"^([A-Za-z]+)", cell_ref.strip())
+    if not m:
+        return None
+    idx = 0
+    for ch in m.group(1).upper():
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return idx - 1
+
+
+def read_xlsx_sheet(path: Path, sheet_name: Optional[str] = None) -> Tuple[List[str], List[Tuple[Any, ...]]]:
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with zipfile.ZipFile(path, "r") as zf:
+        names = set(zf.namelist())
+        shared: List[str] = []
+        if "xl/sharedStrings.xml" in names:
+            sr = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            shared = ["".join(si.itertext()) for si in sr.findall(f"{ns}si")]
+        sheet_names: List[str] = []
+        if "xl/workbook.xml" in names:
+            wb = ET.fromstring(zf.read("xl/workbook.xml"))
+            sheet_names = [s.attrib.get("name", "") for s in wb.findall(f".//{ns}sheet")]
+        sheet_files = sorted(
+            (n for n in names if re.match(r"^xl/worksheets/sheet\d+\.xml$", n)),
+            key=lambda s: int(re.findall(r"\d+", s)[-1]),
+        )
+        if not sheet_files:
+            return [], []
+        chosen = 0
+        if sheet_name and sheet_name in sheet_names:
+            chosen = sheet_names.index(sheet_name)
+        root = ET.fromstring(zf.read(sheet_files[min(chosen, len(sheet_files) - 1)]))
+        raw_rows: List[List[str]] = []
+        max_col = 0
+        for r_el in root.findall(f".//{ns}row"):
+            row_map: Dict[int, str] = {}
+            nxt = 0
+            for c_el in r_el.findall(f"{ns}c"):
+                cidx = _excel_col_index(c_el.attrib.get("r", ""))
+                if cidx is None:
+                    cidx = nxt
+                nxt = cidx + 1
+                t = c_el.attrib.get("t", "")
+                if t == "inlineStr":
+                    el = c_el.find(f"{ns}is")
+                    val = "".join(el.itertext()) if el is not None else ""
+                else:
+                    v_el = c_el.find(f"{ns}v")
+                    rv = v_el.text if (v_el is not None and v_el.text is not None) else ""
+                    val = shared[int(rv)] if (t == "s" and rv.isdigit() and int(rv) < len(shared)) else rv
+                row_map[cidx] = val
+                if cidx + 1 > max_col:
+                    max_col = cidx + 1
+            if any(str(v).strip() for v in row_map.values()):
+                raw_rows.append([row_map.get(i, "") for i in range(max_col)])
+        if not raw_rows:
+            return [], []
+        raw_rows = [r + [""] * max(0, max_col - len(r)) for r in raw_rows]
+        headers = [h.strip() for h in raw_rows[0]]
+        while headers and not headers[-1]:
+            headers.pop()
+        w = len(headers)
+        rows = [tuple(r[:w] + [""] * max(0, w - len(r))) for r in raw_rows[1:]]
+        return headers, rows
+
+
 def _profile_rows(columns: List[str], rows: List[Tuple[Any, ...]]) -> Dict[str, Any]:
     n_rows = len(rows)
     seen: Set[Tuple[str, ...]] = set()
@@ -86,7 +166,6 @@ def _profile_rows(columns: List[str], rows: List[Tuple[Any, ...]]) -> Dict[str, 
         valid_nums = [x for x in nums if x is not None]
         distinct_str = sorted({str(v).strip() for v in non_null})
         is_numeric = len(non_null) > 0 and (len(valid_nums) / len(non_null) >= 0.85)
-        # Integer-coded small-cardinality label columns (e.g. Wine class 1/2/3) are categorical candidates
         is_group_candidate = (not is_numeric and 2 <= len(distinct_str) <= 12) or (
             is_numeric and 2 <= len(distinct_str) <= 6 and all(abs(x - round(x)) < 1e-9 for x in valid_nums)
             and any(k in cname.lower() for k in ("class", "species", "group", "type", "cultivar", "category", "label", "target", "treatment"))
@@ -133,6 +212,7 @@ def _inspect_sqlite(db_path: Path, rel: str) -> Dict[str, Any]:
             rows = cur.fetchall()
             prof = _profile_rows(cols, rows)
             prof["table_name"] = t
+            prof["role"] = _classify_role(t, cols)
             tables.append(prof)
         conn.close()
     except Exception as exc:
@@ -159,7 +239,49 @@ def _inspect_csv(csv_path: Path, rel: str) -> Dict[str, Any]:
     prof["sha256"] = _sha256(csv_path)
     prof["kind"] = "delimited"
     prof["delimiter"] = delim
+    prof["role"] = _classify_role(rel, headers)
     return prof
+
+
+def _inspect_xlsx(xlsx_path: Path, rel: str) -> Dict[str, Any]:
+    headers, data_rows = read_xlsx_sheet(xlsx_path)
+    prof = _profile_rows(headers, data_rows)
+    prof["file"] = rel
+    prof["path"] = str(xlsx_path.resolve())
+    prof["sha256"] = _sha256(xlsx_path)
+    prof["kind"] = "xlsx"
+    prof["role"] = _classify_role(rel, headers)
+    return prof
+
+
+def _extract_required_outputs(case_data: Dict[str, Any], task_md: str) -> List[str]:
+    blob = f"{task_md}\n{json.dumps(case_data, ensure_ascii=False)}"
+    out: List[str] = []
+    for m in re.finditer(r"(/app/output/[A-Za-z0-9_.\-/]+)", blob):
+        p = m.group(1).rstrip(".,;)`\"'")
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _compute_snapshot_parity(sqlite_sources: List[Dict[str, Any]], tabular_sources: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    data_db_tables = [t for db in sqlite_sources for t in db["tables"] if t.get("role") == "data"]
+    data_csvs = [t for t in tabular_sources if t.get("role") == "data"]
+    if not data_db_tables or not data_csvs:
+        return None
+    bt = max(data_db_tables, key=lambda t: t["row_count"])
+    bc = max(data_csvs, key=lambda t: t["row_count"])
+    db_cols = {c["name"].lower() for c in bt["columns"]}
+    csv_cols = {c["name"].lower() for c in bc["columns"]}
+    overlap = len(db_cols & csv_cols) / max(1, len(db_cols | csv_cols))
+    return {
+        "sqlite_table": bt["table_name"],
+        "sqlite_rows": bt["row_count"],
+        "csv_file": bc["file"],
+        "csv_rows": bc["row_count"],
+        "row_count_match": bt["row_count"] == bc["row_count"],
+        "column_jaccard": round(overlap, 4),
+    }
 
 
 def inspect_stats_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
@@ -185,21 +307,34 @@ def inspect_stats_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
             warnings.extend(info["errors"])
         elif ext in {".csv", ".tsv"}:
             tabular_sources.append(_inspect_csv(p, rel))
+        elif ext == ".xlsx":
+            try:
+                tabular_sources.append(_inspect_xlsx(p, rel))
+            except Exception as exc:
+                warnings.append(f"XLSX inspect error for {rel}: {exc}")
         elif ext in {".json", ".md", ".txt", ".yaml", ".yml"}:
-            doc_sources.append({"file": rel, "path": str(p.resolve()), "excerpt": p.read_text(encoding="utf-8", errors="replace")[:8000]})
+            doc_sources.append({"file": rel, "path": str(p.resolve()), "excerpt": p.read_text(encoding="utf-8", errors="replace")[:10000]})
 
+    parity = _compute_snapshot_parity(sqlite_sources, tabular_sources)
     profile = {
         "case_id": str(case_data.get("case_id") or case_data.get("id") or ""),
         "input_dir": str(input_dir.resolve()),
         "output_contract_keys": _extract_contract_keys(case_data),
+        "required_output_files": _extract_required_outputs(case_data, task_md),
+        "snapshot_parity": parity,
         "sqlite_sources": sqlite_sources,
         "tabular_sources": tabular_sources,
         "doc_sources": doc_sources,
         "case_hints": {
-            k: case_data[k] for k in ("group_col", "target_col", "outcome_col", "alpha", "table", "question", "hypotheses")
+            k: case_data[k]
+            for k in (
+                "group_col", "target_col", "outcome_col", "target_cols",
+                "corr_cols", "paired_cols", "contingency_cols", "alpha",
+                "table", "question", "hypotheses",
+            )
             if k in case_data
         },
-        "task_md_excerpt": task_md[:4000],
+        "task_md_excerpt": task_md[:5000],
         "warnings": warnings,
     }
     (out_dir / "stats_profile.json").write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -207,26 +342,32 @@ def inspect_stats_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     lines = [
         f"# Statistical Case Profile (`case_id={profile['case_id']}`)",
         f"- Required `output_contract` keys: `{profile['output_contract_keys']}`",
-        f"- SQLite DBs found: `{len(sqlite_sources)}` | CSV/TSV files found: `{len(tabular_sources)}`",
+        f"- Required output files: `{profile['required_output_files']}`",
+        f"- SQLite DBs: `{len(sqlite_sources)}` | Tabular files (CSV/TSV/XLSX): `{len(tabular_sources)}`",
     ]
+    if parity:
+        lines.append(
+            f"- Snapshot parity: `{parity['sqlite_table']}` ({parity['sqlite_rows']} rows) vs "
+            f"`{parity['csv_file']}` ({parity['csv_rows']} rows) | match=`{parity['row_count_match']}` | col_jaccard=`{parity['column_jaccard']}`"
+        )
     for db in sqlite_sources:
         lines.append(f"\n## SQLite: `{db['file']}`")
         for t in db["tables"]:
             lines.append(
-                f"- Table `{t['table_name']}`: rows=`{t['row_count']}`, exact_dups=`{t['exact_duplicate_rows']}`, "
-                f"groups={t['categorical_columns']}, numeric={t['numeric_columns'][:8]}"
+                f"- Table `{t['table_name']}` (role=`{t['role']}`): rows=`{t['row_count']}`, exact_dups=`{t['exact_duplicate_rows']}`, "
+                f"groups={t['categorical_columns']}, numeric={t['numeric_columns'][:10]}"
             )
     for tab in tabular_sources:
         lines.append(
-            f"\n## Table: `{tab['file']}`: rows=`{tab['row_count']}`, exact_dups=`{tab['exact_duplicate_rows']}`, "
-            f"groups={tab['categorical_columns']}, numeric={tab['numeric_columns'][:8]}"
+            f"\n## Table: `{tab['file']}` ({tab['kind']}, role=`{tab['role']}`): rows=`{tab['row_count']}`, "
+            f"exact_dups=`{tab['exact_duplicate_rows']}`, groups={tab['categorical_columns']}, numeric={tab['numeric_columns'][:10]}"
         )
     (out_dir / "stats_digest.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return profile
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Inspect SQLite & tabular sources for statistical analysis.")
+    parser = argparse.ArgumentParser(description="Inspect SQLite & CSV/TSV/XLSX sources for statistical analysis (v2).")
     parser.add_argument("--input-dir", default="/input")
     parser.add_argument("--out-dir", default="/app/work/stats")
     args = parser.parse_args()
@@ -235,6 +376,7 @@ def main() -> int:
         "case_id": prof["case_id"],
         "sqlite_sources": len(prof["sqlite_sources"]),
         "tabular_sources": len(prof["tabular_sources"]),
+        "snapshot_parity": prof["snapshot_parity"],
         "warnings": prof["warnings"],
     }, ensure_ascii=False, indent=2))
     return 0

@@ -1,24 +1,38 @@
 #!/usr/bin/env python3
 """
-validate_stats_result.py — Independent methodological rigor & Harbor contract auditor
+validate_stats_result.py — v2 independent methodological rigor & Harbor contract auditor
 for data-stats-inference-audit (challenge-c0e1e220).
 
-Blocks bare p-value reporting by checking:
+Checks:
 1. Assumption diagnostics (normality + variance homogeneity) present for group comparisons.
-2. Effect sizes & 95% CIs present on every inferential result.
-3. Multiple-comparison adjustment (Holm / BH-FDR) present for >=3-group designs.
-4. Exact-duplicate sensitivity analysis present whenever exact_duplicate_rows > 0.
-5. Practical vs statistical significance explicitly discussed in statistical_report.md.
-6. Harbor case_id, status, sources, uncertainty & output_contract fields satisfied.
+2. Effect sizes & valid finite 95% CIs (lo <= hi) present on every inferential result.
+3. Multiple-comparison adjustment (Holm / BH-FDR) for >=3-group designs & >=2 correlations.
+4. Multivariable OLS (r2, adj_r2, coefficients with ci95 & vif) when continuous predictors >= 2 & no group comparison.
+5. Exact-duplicate sensitivity analysis present in JSON & report whenever exact_duplicate_rows > 0.
+6. chart_recommendations present and practical vs statistical significance distinguished in report.
+7. Harbor case_id, status, sources, uncertainty & output_contract fields satisfied.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+
+def _check_ci95(ci: Any, label: str, errors: List[str]) -> None:
+    if not isinstance(ci, list) or len(ci) != 2:
+        errors.append(f"Invalid 95% CI format for {label}: {ci!r}")
+        return
+    try:
+        lo, hi = float(ci[0]), float(ci[1])
+        if not (math.isfinite(lo) and math.isfinite(hi)) or lo > hi + 1e-9:
+            errors.append(f"Invalid 95% CI bounds for {label}: [{lo}, {hi}]")
+    except Exception:
+        errors.append(f"Non-numeric 95% CI for {label}: {ci!r}")
 
 
 def validate_stats(
@@ -32,7 +46,10 @@ def validate_stats(
     warnings: List[str] = []
 
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
-    stats = json.loads(stats_json_path.read_text(encoding="utf-8"))
+    raw_stats_txt = stats_json_path.read_text(encoding="utf-8")
+    if re.search(r"\b(?:NaN|Infinity|-Infinity)\b", raw_stats_txt):
+        errors.append("statistical_results.json contains non-standard NaN/Infinity tokens.")
+    stats = json.loads(raw_stats_txt)
     res = json.loads(result_path.read_text(encoding="utf-8"))
     report = report_md_path.read_text(encoding="utf-8")
 
@@ -41,8 +58,11 @@ def validate_stats(
         errors.append("Missing descriptive statistics in primary_analysis.")
     else:
         for col, d in prim["descriptives"].items():
-            if d.get("n", 0) >= 2 and "ci95_mean" not in d:
-                errors.append(f"Descriptive stats for '{col}' missing 95% CI ('ci95_mean').")
+            if d.get("n", 0) >= 2:
+                if "ci95_mean" not in d:
+                    errors.append(f"Descriptive stats for '{col}' missing 95% CI ('ci95_mean').")
+                else:
+                    _check_ci95(d["ci95_mean"], f"descriptives.{col}.ci95_mean", errors)
 
     gc = prim.get("group_comparison") or {}
     if gc:
@@ -62,9 +82,35 @@ def validate_stats(
                     if "ci95_diff_analytic" not in p:
                         errors.append(f"Post-hoc pair {p.get('pair')} missing 95% CI.")
                         break
+                    _check_ci95(p["ci95_diff_analytic"], f"post_hoc.{p.get('pair')}", errors)
 
-    if int(stats.get("exact_duplicate_rows", 0)) > 0 and not stats.get("deduplicated_sensitivity_analysis"):
-        errors.append("Dataset contains exact duplicates but deduplicated_sensitivity_analysis is missing.")
+    corrs = prim.get("correlations") or []
+    valid_corrs = [c for c in corrs if c.get("pearson_p") is not None]
+    if len(valid_corrs) >= 2:
+        for c in valid_corrs:
+            if "pearson_p_bh_fdr" not in c or "spearman_p_bh_fdr" not in c:
+                errors.append(f"Correlation '{c.get('x_col')}' vs '{c.get('y_col')}' missing BH-FDR multiplicity adjustment.")
+                break
+
+    ols = prim.get("multivariable_ols")
+    if not gc and len(valid_corrs) >= 2:
+        if not ols or ols.get("r2") is None or ols.get("adj_r2") is None:
+            errors.append("Continuous multivariable dataset (>=2 predictors, no group comparison) missing multivariable_ols (r2/adj_r2).")
+        else:
+            for cf in ols.get("coefficients") or []:
+                if "ci95" not in cf or "vif" not in cf:
+                    errors.append(f"OLS coefficient '{cf.get('predictor')}' missing ci95 or vif.")
+                    break
+                _check_ci95(cf["ci95"], f"ols.{cf.get('predictor')}.ci95", errors)
+
+    if not stats.get("chart_recommendations"):
+        errors.append("Missing chart_recommendations in statistical_results.json.")
+
+    if int(stats.get("exact_duplicate_rows", 0)) > 0:
+        if not stats.get("deduplicated_sensitivity_analysis"):
+            errors.append("Dataset contains exact duplicates but deduplicated_sensitivity_analysis is missing.")
+        if not re.search(r"Deduplicated", report, re.IGNORECASE):
+            errors.append("Dataset contains exact duplicates but statistical_report.md lacks Deduplicated sensitivity table row.")
 
     if not re.search(r"practical\s+significance|实际意义", report, re.IGNORECASE):
         errors.append("statistical_report.md does not explicitly distinguish statistical vs practical significance.")
@@ -92,7 +138,7 @@ def validate_stats(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate statistical rigor, effect sizes, CIs & Harbor contract.")
+    parser = argparse.ArgumentParser(description="Validate statistical rigor, effect sizes, CIs, OLS/VIF & Harbor contract (v2).")
     parser.add_argument("--profile", required=True)
     parser.add_argument("--stats-json", required=True)
     parser.add_argument("--report", required=True)
