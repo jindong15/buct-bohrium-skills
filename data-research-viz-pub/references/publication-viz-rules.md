@@ -1,23 +1,18 @@
-# Publication Visualization & Journal Export Rules
+# Publication-Grade Scientific Visualization Rules (`challenge-9562cc8d` v2)
 
-## 1. Chart-Type Selection Matrix
-| Data Structure & Goal | Recommended Chart | Visual Encoding | Explicitly Rejected Alternatives & Why |
-|---|---|---|---|
-| Categorical group (2–8 levels) vs Continuous outcome | Grouped mean ± 95% CI with overlaid individual points (or boxplot + jitter) | Position along shared continuous y-axis + Okabe-Ito color + group x-position + `n=` labels | Pie chart (angle/area distorts continuous comparison); plain bar chart without error bars or individual distribution; truncated y-axis bar chart (exaggerates differences) |
-| Continuous X vs Continuous Y (correlation / regression) | Scatter plot with OLS linear fit line & correlation/R^2 annotation | Horizontal/vertical position + marker shape/color (if grouped) + solid fit line | Grouped bar chart (destroys continuous ordering); dual y-axis without shared scale rationale |
-| Single continuous variable distribution | Histogram + median/IQR marker (or ECDF) | Position & bin count without smoothed density hallucination | 3D bar/cylinder chart (perspective distortion) |
+## 1. Data vs. Reference Table Separation
+- Always classify tables named `data_dictionary`, `dictionary`, `metadata`, `schema`, `columns`, `codebook`, `readme`, or `lookup` as `table_role="reference"`.
+- Extract column units and semantics from reference tables and column suffixes (`_mpa`, `_kg_m3`, `_cm`, `_degc`, `_pct`), never plot reference rows as observations, and exclude monotonic ID columns (`id`, `row_id`, `sample_id`).
 
-## 2. Okabe-Ito Colorblind-Safe & Grayscale-Distinguishable Palette
-1. Blue: `#0072B2` (marker: circle `o`)
-2. Vermilion: `#D55E00` (marker: square `s`)
-3. Bluish Green: `#009E73` (marker: triangle `^`)
-4. Reddish Purple: `#CC79A7` (marker: diamond `D`)
-5. Orange: `#E69F00` (marker: inverted triangle `v`)
-6. Sky Blue: `#56B4E9` (marker: plus `+`)
-7. Dark Neutral (axes/text/fit line): `#1F2937`
+## 2. Chart Selection Matrix
+| Data Structure | Selected Dual-Panel Layout | Rejected Alternatives |
+|---|---|---|
+| Categorical group + numeric outcome(s) | **Panel A**: Jittered points + mean ± exact `t_0.975,df` 95% CI + Welch ANOVA + pairwise BH-FDR brackets. **Panel B**: Secondary feature separation scatter. | Pie chart, truncated bar baseline, unordered line chart |
+| Continuous predictors + continuous target | **Panel A**: Strongest predictor (`|r|`) scatter + OLS fit + shaded 95% CI band (`r`, `ρ`, `R²`, `p`). **Panel B**: Ranked predictor correlation forest (`r ± 95% CI`, sign-coded shape+color). | Binned grouped bars, dual y-axes |
+| Time/age column + numeric outcome | Ordered mean ± exact 95% CI trajectory ribbon | Pie chart, side-by-side bars |
+| Single numeric variable | Histogram + median/IQR lines + Tukey outlier count | 3D bar chart |
 
-## 3. Journal Export Specifications
-- **Vector deliverable**: Editable SVG (`svg.fonttype = 'none'`) and PDF (`pdf.fonttype = 42` TrueType embedding) with zero embedded raster `<image>` tags.
-- **Raster deliverable**: PNG at `>= 300 DPI` (valid `pHYs` chunk indicating `>= 11811 pixels/meter`, width `>= 1000 px`).
-- **Minimum typography**: Axis tick labels `>= 8 pt`, axis titles `>= 9.5 pt`, panel label `A` bold `>= 12 pt` at final single-column (`85 mm`) or double-column (`178 mm`) print width.
-- **Mandatory Caption Elements**: Title sentence, plotted variables & units, sample size (`n=`), exact duplicate count disclosure, error-bar definition (`mean ± 95% CI` or `mean ± SD`), color/marker mapping, and statistical summary (`F/p` or `r/R^2`).
+## 3. Journal Accessibility & Export Standards
+- **Palette & Grayscale Redundancy**: Okabe-Ito (`#0072B2`, `#D55E00`, `#009E73`, `#CC79A7`, `#E69F00`, `#56B4E9`) paired with distinct markers (`o`, `s`, `^`, `D`, `v`, `P`).
+- **Sizing & Export**: `single_col` = `85 mm` (`3.35 in`), `double_col` = `178 mm` (`7.01 in`); pure vector SVG (`svg.fonttype="none"`, editable `<text>`, zero `<image>`); `>= 300 DPI` PNG (`pHYs` = `11811 px/m`); PDF (`pdf.fonttype=42`) when `matplotlib` is installed.
+- **Reconciliation & Sensitivity**: Retain and disclose exact duplicates with Full-vs-Deduplicated sensitivity; reconcile Panel A & B statistics within `1e-4` against raw source records; emit `reproduce_figure.py` and standalone `figure_caption.md`.
