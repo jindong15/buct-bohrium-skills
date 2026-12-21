@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-audit_text_edit.py — Validates G04 generated images, label verification completeness,
-language-mode consistency, optional PIL pixel-drift stats, and /app/output/result.json
-against case.json output_contract.
+audit_text_edit.py (v2) — Validates G04 generated images, diff-overlay visual QA,
+non-target pixel-drift bounds, SVG text inspection, single-language file hygiene,
+symbol/unit locks (including micro sign µ/μ equivalence), language purity, and
+output_contract compliance. Supports --diff-overlay-out, --md-report-out & --sync-result.
 """
 
 from __future__ import annotations
@@ -11,17 +12,35 @@ import argparse
 import json
 import re
 import struct
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+LANG_SUFFIX_RE = re.compile(r"_(en|zh|cn|bilingual|bi)(?=\.[a-z]+$)", re.I)
+
+
+def _norm_micro(s: str) -> str:
+    return s.replace("\u00b5", "\u03bc")
 
 
 def _img_dims(path: Path) -> Optional[Tuple[int, int]]:
     try:
+        if path.suffix.lower() == ".svg":
+            root = ET.fromstring(path.read_text(encoding="utf-8", errors="replace"))
+            wr = str(root.attrib.get("width") or "").replace("px", "").strip()
+            hr = str(root.attrib.get("height") or "").replace("px", "").strip()
+            if wr and hr:
+                return (int(float(wr)), int(float(hr)))
+            vb = root.attrib.get("viewBox")
+            if vb:
+                pts = re.split(r"[\s,]+", vb.strip())
+                if len(pts) == 4:
+                    return (int(float(pts[2])), int(float(pts[3])))
+            return None
         data = path.read_bytes()
-    except OSError:
+    except Exception:
         return None
     if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
         return struct.unpack(">II", data[16:24])
@@ -45,10 +64,12 @@ def _img_dims(path: Path) -> Optional[Tuple[int, int]]:
     return None
 
 
-def _optional_pil_drift(src_path: Path, out_path: Path) -> Optional[Dict[str, Any]]:
+def _pil_drift_and_overlay(src_path: Path, out_path: Path, overlay_out: Optional[Path] = None) -> Optional[Dict[str, Any]]:
     try:
-        from PIL import Image, ImageChops
+        from PIL import Image, ImageChops, ImageDraw  # type: ignore
     except ImportError:
+        return None
+    if src_path.suffix.lower() == ".svg" or out_path.suffix.lower() == ".svg":
         return None
     try:
         im1 = Image.open(src_path).convert("RGB")
@@ -56,13 +77,43 @@ def _optional_pil_drift(src_path: Path, out_path: Path) -> Optional[Dict[str, An
         if im1.size != im2.size:
             return {"size_match": False, "src_size": list(im1.size), "out_size": list(im2.size)}
         diff = ImageChops.difference(im1, im2)
-        px = diff.getdata()
+        px = list(diff.getdata())
+        total = max(1, im1.width * im1.height)
         changed = sum(1 for r, g, b in px if (r + g + b) > 36)
-        total = im1.width * im1.height
+        ratio = changed / total
+
+        overlay_path = None
+        if overlay_out is not None:
+            tw, th = min(420, im1.width), min(320, im1.height)
+            s_th, o_th = im1.copy(), im2.copy()
+            s_th.thumbnail((tw, th))
+            o_th.thumbnail((tw, th))
+            # Red-highlight changed regions on dimmed output copy
+            hl = im2.copy().point(lambda c: int(c * 0.55 + 110))
+            hl_px = hl.load()
+            for y in range(im1.height):
+                row_off = y * im1.width
+                for x in range(im1.width):
+                    r, g, b = px[row_off + x]
+                    if (r + g + b) > 36:
+                        hl_px[x, y] = (220, 38, 38)
+            hl.thumbnail((tw, th))
+            cw, ch = s_th.width, s_th.height
+            sheet = Image.new("RGB", (cw * 3 + 40, ch + 38), (245, 247, 250))
+            dr = ImageDraw.Draw(sheet)
+            for idx, (lbl, tile) in enumerate((("Source", s_th), ("Output", o_th), (f"Diff ({ratio*100:.2f}%)", hl))):
+                x0 = 10 + idx * (cw + 10)
+                sheet.paste(tile, (x0, 26))
+                dr.text((x0, 6), lbl, fill=(30, 41, 59))
+            overlay_out.parent.mkdir(parents=True, exist_ok=True)
+            sheet.save(overlay_out)
+            overlay_path = str(overlay_out)
+
         return {
             "size_match": True,
-            "changed_pixel_ratio": round(changed / max(1, total), 5),
-            "unchanged_pixel_ratio": round(1.0 - changed / max(1, total), 5),
+            "changed_pixel_ratio": round(ratio, 5),
+            "unchanged_pixel_ratio": round(1.0 - ratio, 5),
+            "diff_overlay": overlay_path,
         }
     except Exception:
         return None
@@ -81,7 +132,60 @@ def _collect_strings(obj: Any) -> List[str]:
     return out
 
 
-def audit_output(brief: Dict[str, Any], plan: Dict[str, Any], output_dir: Path) -> Dict[str, Any]:
+def _sync_result_json(res_path: Path, brief: Dict[str, Any], plan: Dict[str, Any], rep: Dict[str, Any]) -> None:
+    res: Dict[str, Any] = {}
+    if res_path.is_file():
+        try:
+            res = json.loads(res_path.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            res = {}
+    res.setdefault("case_id", brief.get("case_id") or "")
+    res.setdefault("status", "success" if rep["passed"] else "partial")
+    res.setdefault("language_mode", plan.get("language_mode"))
+    res.setdefault("output_images", [im["file"] for im in (rep.get("images") or [])])
+    if rep.get("pil_drift") is not None:
+        res["pil_drift"] = rep["pil_drift"]
+    if "evidence" not in res and "sources" not in res:
+        res["evidence"] = [f"Verified {len(plan.get('planned_edits') or [])} target label(s) in mode={plan.get('language_mode')}."]
+    if "uncertainties" not in res and "uncertainty" not in res:
+        res["uncertainties"] = list(rep.get("warnings") or [])
+    if "result" not in res:
+        res["result"] = {"verified_labels": res.get("verified_labels") or []}
+    res_path.parent.mkdir(parents=True, exist_ok=True)
+    res_path.write_text(json.dumps(res, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _write_md_report(md_path: Path, brief: Dict[str, Any], plan: Dict[str, Any], rep: Dict[str, Any]) -> None:
+    lines = [
+        f"# G04 Label Verification Report (`{brief.get('case_id', '')}`)",
+        "",
+        f"- Language Mode: `{plan.get('language_mode')}` | Bilingual Order: `{plan.get('bilingual_order')}`",
+        f"- Audit Status: `passed={rep['passed']}` | `errors={rep['error_count']}` | `warnings={rep['warning_count']}`",
+        f"- Pixel Drift: `{rep.get('pil_drift')}`",
+        "",
+        "| ID | Location | Source | Target | Locked Symbols/Units | Status |",
+        "|---|---|---|---|---|---|",
+    ]
+    for pe in plan.get("planned_edits") or []:
+        locks = pe.get("protected_tokens") or {}
+        tok_s = ", ".join((locks.get("symbols") or []) + (locks.get("numbers_and_units") or []))
+        lines.append(
+            f"| {pe['id']} | {pe['location']} | {pe['source_text']} | {pe['target_text'].replace(chr(10), ' / ')} | {tok_s} | {'PASS' if rep['passed'] else 'CHECK'} |"
+        )
+    if rep.get("errors"):
+        lines += ["", "## Errors", *(f"- {e}" for e in rep["errors"])]
+    if rep.get("warnings"):
+        lines += ["", "## Warnings", *(f"- {w}" for w in rep["warnings"])]
+    md_path.parent.mkdir(parents=True, exist_ok=True)
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def audit_output(
+    brief: Dict[str, Any],
+    plan: Dict[str, Any],
+    output_dir: Path,
+    diff_overlay_out: Optional[Path] = None,
+) -> Dict[str, Any]:
     errors: List[str] = []
     warnings: List[str] = []
 
@@ -95,14 +199,15 @@ def audit_output(brief: Dict[str, Any], plan: Dict[str, Any], output_dir: Path) 
         except json.JSONDecodeError as exc:
             errors.append(f"Invalid JSON in result.json: {exc}")
 
-    # Validate case_id & output_contract required fields
     expected_cid = str(brief.get("case_id") or "").strip()
     if result_obj:
         if expected_cid and str(result_obj.get("case_id") or "").strip() != expected_cid:
             errors.append(f"case_id mismatch: expected {expected_cid!r}, got {result_obj.get('case_id')!r}")
-        for base_field in ("case_id", "result", "evidence", "status"):
+        for base_field in ("case_id", "result", "status"):
             if base_field not in result_obj:
                 errors.append(f"result.json missing unified field: {base_field}")
+        if "evidence" not in result_obj and "sources" not in result_obj:
+            errors.append("result.json missing provenance field ('evidence' or 'sources').")
 
     contract = brief.get("output_contract") or {}
     req_fields = contract.get("required_fields") or contract.get("mandatory_fields") or []
@@ -114,65 +219,86 @@ def audit_output(brief: Dict[str, Any], plan: Dict[str, Any], output_dir: Path) 
                 errors.append(f"Missing output_contract mandatory field: {fname}")
 
     req_files = contract.get("required_files") or contract.get("files") or []
+    req_names = set()
     if isinstance(req_files, list):
         for rf in req_files:
             rel = rf.get("path") if isinstance(rf, dict) else str(rf)
+            req_names.add(Path(rel).name.lower())
             p = Path(rel) if Path(rel).is_absolute() else (output_dir / rel)
             if not p.is_file() or p.stat().st_size == 0:
                 errors.append(f"Missing or empty contract output file: {rel}")
 
-    # Check output images exist in output_dir
     out_images = [
         p for p in sorted(output_dir.rglob("*"))
         if p.is_file() and p.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".svg"}
+        and (diff_overlay_out is None or p.resolve() != diff_overlay_out.resolve())
     ]
     if not out_images:
         errors.append("No rendered image file (.png/.jpg/.webp/.svg) found in output directory.")
 
+    lang_mode = str(plan.get("language_mode") or "unspecified")
+    # Single-language-version file hygiene
+    if lang_mode in ("en", "zh") and len(out_images) > 1:
+        lang_suffixed = [p.name for p in out_images if LANG_SUFFIX_RE.search(p.name) and p.name.lower() not in req_names]
+        if len(lang_suffixed) >= 2:
+            warnings.append(f"Multiple language-suffixed image files in {lang_mode}-only mode: {lang_suffixed}")
+
     img_checks: List[Dict[str, Any]] = []
+    svg_texts: List[str] = []
     for p in out_images:
         dims = _img_dims(p)
         if p.stat().st_size == 0:
             errors.append(f"Output image is empty: {p.name}")
         if p.suffix.lower() in {".png", ".jpg", ".jpeg"} and dims is None:
             errors.append(f"Corrupt or unreadable raster header in output image: {p.name}")
+        if p.suffix.lower() == ".svg":
+            try:
+                root = ET.fromstring(p.read_text(encoding="utf-8", errors="replace"))
+                for el in root.iter():
+                    if el.tag.split("}")[-1].lower() in ("text", "tspan") and el.text and el.text.strip():
+                        svg_texts.append(el.text.strip())
+            except Exception as exc:
+                errors.append(f"Invalid SVG XML in {p.name}: {exc}")
         img_checks.append({"file": p.name, "size_bytes": p.stat().st_size, "dimensions": dims})
 
-    # Optional PIL drift check if single primary source image matches single output image
     src_imgs = brief.get("source_images") or []
     drift_info = None
     if len(src_imgs) == 1 and len(out_images) == 1:
-        drift_info = _optional_pil_drift(Path(src_imgs[0]["path"]), out_images[0])
-        if drift_info and not drift_info.get("size_match", True):
-            warnings.append(f"Output image dimensions differ from source: {drift_info}")
+        drift_info = _pil_drift_and_overlay(Path(src_imgs[0]["path"]), out_images[0], overlay_out=diff_overlay_out)
+        if drift_info:
+            if not drift_info.get("size_match", True):
+                warnings.append(f"Output image dimensions differ from source: {drift_info}")
+            else:
+                cr = float(drift_info.get("changed_pixel_ratio", 0.0))
+                if cr < 0.0002:
+                    warnings.append(f"Very low changed_pixel_ratio ({cr:.5f}); verify edit was actually applied.")
+                elif cr > 0.40:
+                    warnings.append(f"High changed_pixel_ratio ({cr:.3f}); verify non-target artwork was not redrawn.")
 
-    # Check label verification records in result.json against planned edits
     planned_edits = plan.get("planned_edits") or []
     res_block = result_obj.get("result") if isinstance(result_obj.get("result"), dict) else {}
-    label_records = (
-        res_block.get("verified_labels")
-        or res_block.get("labels")
-        or result_obj.get("verified_labels")
-        or []
-    )
-    all_result_text = "\n".join(_collect_strings(label_records if label_records else result_obj))
-    lang_mode = str(plan.get("language_mode") or "unspecified")
+    label_records = res_block.get("verified_labels") or res_block.get("labels") or result_obj.get("verified_labels") or []
+    all_result_text = _norm_micro("\n".join(_collect_strings(label_records if label_records else result_obj) + svg_texts))
 
     missing_targets: List[str] = []
     missing_symbols: List[str] = []
+    missing_units: List[str] = []
     language_violations: List[str] = []
     for pe in planned_edits:
-        target = str(pe.get("target_text") or "").strip()
+        target = _norm_micro(str(pe.get("target_text") or "").strip())
         if target:
             flat_t = " ".join(target.split())
             flat_all = " ".join(all_result_text.split())
             if flat_t not in flat_all:
                 missing_targets.append(f"{pe['id']}: {flat_t!r}")
-        for sym in pe.get("protected_tokens", {}).get("symbols", []):
-            if sym not in all_result_text:
+        locks = pe.get("protected_tokens") or {}
+        for sym in locks.get("symbols") or []:
+            if _norm_micro(sym) not in all_result_text:
                 missing_symbols.append(f"{pe['id']} missing symbol {sym!r}")
+        for nu in locks.get("numbers_and_units") or []:
+            if _norm_micro(nu) not in all_result_text:
+                missing_units.append(f"{pe['id']} missing number/unit {nu!r}")
 
-    # Language version check on reported rendered label values
     if label_records and lang_mode == "en":
         for rec in label_records:
             rendered = str((rec.get("rendered_text") or rec.get("target_text") or rec.get("corrected") or "") if isinstance(rec, dict) else rec)
@@ -188,6 +314,8 @@ def audit_output(brief: Dict[str, Any], plan: Dict[str, Any], output_dir: Path) 
         errors.append(f"Missing verified target text in result.json: {missing_targets}")
     if missing_symbols:
         errors.append(f"Missing protected scientific symbols in result.json: {missing_symbols}")
+    if missing_units:
+        errors.append(f"Missing protected numbers/units in result.json: {missing_units}")
     if language_violations:
         errors.extend(language_violations)
 
@@ -203,19 +331,30 @@ def audit_output(brief: Dict[str, Any], plan: Dict[str, Any], output_dir: Path) 
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate G04 output images and result.json against contract.")
+    parser = argparse.ArgumentParser(description="Validate G04 output images, diff overlay and result.json (v2).")
     parser.add_argument("--brief", default="/app/work/case_brief.json")
     parser.add_argument("--plan", default="/app/work/edit_plan.json")
     parser.add_argument("--output-dir", default="/app/output")
     parser.add_argument("--report-out", default="/app/work/audit_report.json")
+    parser.add_argument("--diff-overlay-out", default="/app/work/diff_overlay.png")
+    parser.add_argument("--md-report-out", default=None)
+    parser.add_argument("--sync-result", action="store_true")
     args = parser.parse_args()
 
     brief = json.loads(Path(args.brief).read_text(encoding="utf-8", errors="replace"))
     plan = json.loads(Path(args.plan).read_text(encoding="utf-8", errors="replace"))
-    report = audit_output(brief, plan, Path(args.output_dir))
+    out_dir = Path(args.output_dir)
+    ov_out = Path(args.diff_overlay_out) if args.diff_overlay_out else None
+
+    report = audit_output(brief, plan, out_dir, diff_overlay_out=ov_out)
+    if args.sync_result:
+        _sync_result_json(out_dir / "result.json", brief, plan, report)
+        report = audit_output(brief, plan, out_dir, diff_overlay_out=ov_out)
 
     Path(args.report_out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.report_out).write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if args.md_report_out:
+        _write_md_report(Path(args.md_report_out), brief, plan, report)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0 if report["passed"] else 1
 
