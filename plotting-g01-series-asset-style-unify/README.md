@@ -1,13 +1,11 @@
-# plotting-g01-series-asset-style-unify
+# G01 Scientific Figure Series Asset & Style Unification (`plotting-g01-series-asset-style-unify` v3)
 
-Harbor Skill for **G01｜系列图的素材与风格统一** (`challenge-c6011c12`).
+Anchor-First visual style & canonical asset unification Skill for **Bohrium Playground · 2026-12** (`challenge-c6011c12`, *G01｜系列图的素材与风格统一*).
 
-## Structure
-- `SKILL.md` — 5-step Anchor-First series asset & visual style unification workflow.
-- `SUBMISSION.md` — Competition submission statement (`好任务` / `好作品` / `好效果`).
-- `GITHUB_URL.txt` — Public GitHub link.
-- `scripts/inspect_case.py` — Catalogs series figures, source dimensions/orientations, node counts, assets, and resources.
-- `scripts/build_style_registry.py` — Produces reusable `style_config.json`, `asset_mapping.json`, and locked figure prompts.
-- `scripts/audit_series.py` — Audits orientation parity, SVG palette/font coherence, registries, and `result.json`.
-- `references/series-unification-rules.md` — Anchor-First unification & SVG `<defs>` reuse guide.
-- `examples/self_test.py` — Self-contained 3-figure series verification suite.
+## Highlights
+- **Auto-Classification & Reference Palette Sampling (`scripts/inspect_case.py` v3)**: Separates canonical assets, reference style images, and source figures; inspects SVG structure/node counts; samples raster `bg_hex` + dominant chromatic colors.
+- **Data-Driven Style Bible & Incremental Reuse (`scripts/build_style_registry.py` v3)**: Merges `explicit rules > sampled reference palette > defaults` into `style_config.json`, `asset_mapping.json`, and structured multimodal prompts (`--add-figure-json` for Figure N+1).
+- **Rich Modular `<defs>` SVG+PNG Renderer (`scripts/render_series_svg.py` v3)**: 14 scientific icons, safe external SVG/raster asset inlining, visual object counts, non-overlapping multi-row/grid/zone layouts, CJK+Latin `<tspan>` wrapping, Bezier edge routing (`activation`/`inhibition`/`bidirectional`), legend strip, and `--figure-id` incremental updates.
+- **Cross-Series Auditor & Contact Sheet (`scripts/audit_series.py` v3)**: Checks SVG fonts, chromatic palette compliance, 2D node overlaps, node counts, raster border RGB delta & hue-histogram similarity, builds `series_contact_sheet.png`, supports `--sync-result` and `--md-report-out`.
+
+Offline self-test: `PYTHONDONTWRITEBYTECODE=1 python3 examples/self_test.py`

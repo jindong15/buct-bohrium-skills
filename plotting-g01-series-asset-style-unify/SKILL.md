@@ -1,26 +1,35 @@
 ---
 name: plotting-g01-series-asset-style-unify
-description: Multi-figure scientific series asset reuse and visual style unification workflow for Harbor G01 (challenge-c6011c12, v2). Catalogs figures, object counts, orientation, and replacement assets, builds reusable style_config.json and asset_mapping.json registries, enforces Anchor-First visual unification across existing, replaced, and newly added figures (supporting BOTH runtime image-gen/edit models AND deterministic modular <defs> SVG+PNG rendering via render_series_svg.py), and audits cross-figure SVG palette/font parity, raster background-tone parity, orientation preservation, and output_contract.
+description: Multi-figure scientific series asset reuse and visual style unification workflow for Harbor G01 (challenge-c6011c12, v3). Classifies reference/asset/source files, samples real reference palettes, builds data-driven style_config.json and asset_mapping.json registries with incremental Figure N+1 support, provides both Mode A (multimodal image-gen Anchor-First prompts) and Mode B (modular <defs> SVG+PNG rendering with 14 icons, external SVG/raster asset inlining, exact visual object counts, multi-row/grid/zone layout, CJK wrapping, and smart Bezier routing), builds a side-by-side series contact sheet, and audits SVG font/palette/overlap/node-count parity, raster tone/hue similarity, and output_contract.
 ---
 
-# Series Figure Asset Reuse & Style Unification (`challenge-c6011c12` / G01 — v2)
+# Series Figure Asset Reuse & Style Unification (`challenge-c6011c12` / G01 — v3)
 
-Unifies visual style (icon/object drawing style, color palette, stroke weights, arrows, and typography) and asset assignments across multi-figure scientific sets, ensuring newly added or replaced figures strictly inherit the same confirmed Style Bible and asset registry.
+Unifies visual style (object drawing finish, icons, color palette, stroke weights, arrows, background tone, and typography) and canonical asset counts across multi-figure scientific sets, ensuring newly added or replaced figures (`N+1`) strictly inherit the confirmed Style Bible and asset registry.
 
 ---
 
 ## Core Rules (Non-Negotiable)
 
-1. **Exact Asset Mapping & Object Counts**:
-   - Use ONLY the specified canonical asset/icon for each named object/stage and match required quantities verbatim across every figure.
-2. **Single Locked Style Bible (`style_config.json`)**:
-   - Derive ONE reusable style specification (primary/secondary/accent hex palette, font family, title/node/label pt sizes, stroke width, corner radius, arrow style, icon finish) and apply it identically to every existing, replaced, and newly added figure in the series.
+1. **Exact Asset Mapping & Visual Object Counts**:
+   - Use ONLY the specified canonical asset/icon for each named object/stage and match required quantities verbatim across every figure (both in multimodal prompts and in vector `render_series_svg.py`, which draws exact visual mini-icon counts).
+2. **Single Locked Data-Driven Style Bible (`style_config.json`)**:
+   - Priority merge: `explicit case.json style_rules > reference_style_image sampled palette > scientific flat-vector defaults`. Lock one palette, font stack (with CJK fallback), stroke weights, corner radii, and icon finish for the entire series.
 3. **Preserve Scientific Content, Orientation & Node Counts**:
-   - NEVER change a figure's original scientific relationships, node counts, or orientation (`landscape` vs `portrait`) unless explicitly requested.
-4. **Anchor-First Two-Pass Unification & Reusable Deliverables**:
-   - Pass 1: Produce and verify the **Anchor Figure** first; lock its confirmed visual tokens.
-   - Pass 2: Pass `[confirmed_anchor_figure + style_config.json + asset_mapping.json + assigned_assets]` into EVERY remaining, replaced, and newly added figure so zero style drift occurs.
-   - Deliver real figure files (editable SVG + PNG preview whenever requested by `case.json`/`task.md`; use `scripts/render_series_svg.py` for modular `<defs>` vector sets or the runtime image model from `environment/resources.yaml` for raster/illustrated figures), reusable `style_config.json` + `asset_mapping.json`, and `/app/output/result.json`.
+   - NEVER drop/hallucinate nodes, alter causal arrows, or flip orientation (`landscape` vs `portrait`) unless explicitly requested.
+4. **Anchor-First Two-Pass Unification & Reusable Figure N+1 Delivery**:
+   - Pass 1: Produce and inspect the **Anchor Figure** first.
+   - Pass 2: Pass `[confirmed Anchor + style_config.json + asset_mapping.json + assigned assets]` into every remaining, replaced, and newly added figure.
+   - Deliver real figure files (editable SVG + PNG preview when requested), reusable `style_config.json` + `asset_mapping.json`, `series_contact_sheet.png` for side-by-side QA, `series_consistency_report.md`, and `/app/output/result.json`.
+
+---
+
+## Two Execution Modes (Choose Based on Case Assets & `resources.yaml`)
+
+- **Mode A — Multimodal Image-Gen / Edit Model (Illustrated / Raster Cases)**:
+  Use the structured Anchor-First prompts in `/app/work/figure_prompts/<fid>_prompt.txt` (`[INPUT_IMAGE_ROLES]`, `[STYLE_BIBLE_LOCK]`, `[CONTENT_AND_ORIENTATION_LOCK]`, `[ASSIGNED_ASSETS_AND_EXACT_COUNTS]`, `[NEGATIVE_CONSTRAINTS]`) with the runtime image model declared in `environment/resources.yaml`.
+- **Mode B — Deterministic Modular `<defs>` SVG + PNG (Vector / Diagram Cases)**:
+  Author `/app/work/series_spec.json` (see `references/series-unification-rules.md`) and run `scripts/render_series_svg.py` using `style_config.json` + `asset_mapping.json`. Supports 14 built-in scientific icons, external SVG/raster asset inlining into `<defs>`, exact visual object counts, non-overlapping multi-row/grid/zone layout, CJK+Latin `<tspan>` wrapping, and smart Bezier routing (`activation`, `inhibition` T-bar, `bidirectional`).
 
 ---
 
@@ -28,52 +37,50 @@ Unifies visual style (icon/object drawing style, color palette, stroke weights, 
 
 | File | Purpose |
 |---|---|
-| `scripts/inspect_case.py` | Catalogs all series figures (existing, replaced, newly added), source orientations, object/node counts, asset files, `output_contract`, and safe `environment/resources.yaml` models. |
-| `scripts/build_style_registry.py` | Generates reusable `style_config.json`, `asset_mapping.json`, and per-figure Anchor-First locked generation prompts (`/app/work/figure_prompts/*.txt`). |
-| `scripts/render_series_svg.py` | Deterministic modular `<defs>` icon/marker SVG + PNG (`cairosvg`/`rsvg-convert`/`inkscape`) renderer enforcing 100% locked palette, fonts, stroke widths, and orientation across all figures in a vector series. |
-| `scripts/audit_series.py` | Verifies every figure exists & is non-empty, checks orientation parity vs source, audits SVG XML well-formedness & palette/font consistency, checks raster PNG/JPG background-tone consistency vs anchor, verifies reusable config completeness, and validates `/app/output/result.json` against `output_contract`. |
-| `references/series-unification-rules.md` | Anchor-First series unification protocol, SVG `<defs>` icon reuse, adding/replacing new figures, and consistency QA checklist. |
-| `examples/self_test.py` | Self-contained 3-figure series test (including 1 newly added portrait figure) verifying modular `<defs>` SVG rendering, style registry validation, and orientation/palette mismatch failure detection. |
+| `scripts/inspect_case.py` | Auto-classifies `canonical_asset_files`, `reference_style_images`, `source_series_figures`; inspects `.svg` structure/nodes & samples raster `bg_hex` + top-5 dominant colors; parses `output_contract` & safe `resources.yaml`. |
+| `scripts/build_style_registry.py` | Builds data-driven `style_config.json`, `asset_mapping.json`, and multimodal Anchor-First prompts; supports `--add-figure-json` for incremental Figure N+1 reuse. |
+| `scripts/render_series_svg.py` | Modular `<defs>` SVG + multi-backend PNG renderer (`cairosvg -> rsvg-convert -> resvg -> inkscape -> magick/convert`) with 14 icons, external SVG/raster asset inlining, visual counts, multi-row/grid/zone layout, CJK wrapping, Bezier edges, legend strip, and `--figure-id` single-figure updates. |
+| `scripts/audit_series.py` | Audits SVG XML, `<defs>`, font uniformity, chromatic palette compliance (`<= 35%` off-palette), 2D node-box overlaps, exact node counts, raster blank/size, border RGB delta (`warn > 30`, `err > 75`), chromatic hue-histogram cosine similarity (`warn < 0.45`), orientation parity, builds `series_contact_sheet.png`, supports `--sync-result` and `--md-report-out`. |
+| `references/series-unification-rules.md` | Multimodal image-role protocol, `series_spec.json` v3 schema, and quantitative QA thresholds. |
+| `examples/self_test.py` | Offline 3-figure v3 verification (auto multi-row 6-node anchor + visual counts + external SVG inlining + inhibition edge + zone panel + bilingual portrait) plus 5 negative guards. |
 
 ---
 
 ## 5-Step Execution Workflow
 
-### Step 1 — Catalog Series Figures, Assets & Runtime Resources (1 call)
 ```bash
 SKILL_DIR="/skills/weekly-skill"
 mkdir -p /app/work/figure_prompts /app/output
-python3 "$SKILL_DIR/scripts/inspect_case.py" \
-  --input-dir /input \
-  --out /app/work/series_brief.json
-```
-Read `/app/work/series_brief.json` and `references/series-unification-rules.md`.
 
-### Step 2 — Build Reusable Style Config & Asset Mapping Registry
-```bash
+# Step 1 — Catalog series figures, assets, reference palettes & contract
+python3 "$SKILL_DIR/scripts/inspect_case.py" --input-dir /input --out /app/work/series_brief.json
+
+# Step 2 — Build data-driven style_config.json, asset_mapping.json & Anchor-First prompts
 python3 "$SKILL_DIR/scripts/build_style_registry.py" \
   --brief /app/work/series_brief.json \
   --style-out /app/output/style_config.json \
   --mapping-out /app/output/asset_mapping.json \
   --prompts-dir /app/work/figure_prompts
-```
-Inspect `style_config.json` and `asset_mapping.json` to ensure every palette color, font, and asset-to-stage quantity matches `case.json`/`task.md` verbatim.
 
-### Step 3 — Anchor-First Figure Generation (Image Model &/or Modular `<defs>` SVG+PNG)
-- **For illustrated/raster image-gen cases**: Generate and verify the **Anchor Figure** first using the runtime model in `environment/resources.yaml`; then pass `[anchor_figure + style_config.json + asset_mapping.json + per-figure assets]` for every remaining, replaced, and newly added figure.
-- **For vector/diagram SVG+PNG cases**: Author `/app/work/series_spec.json` and run `python3 "$SKILL_DIR/scripts/render_series_svg.py" --spec /app/work/series_spec.json --style /app/output/style_config.json --output-dir /app/output` so every figure shares identical `<defs>` icons, arrow markers, palette hexes, and fonts.
+# Step 3 — Generate Anchor Figure first, then unify/add remaining figures
+# (Mode A: call runtime image model with /app/work/figure_prompts/<fid>_prompt.txt;
+#  Mode B: render editable SVGs + PNG previews via render_series_svg.py)
+python3 "$SKILL_DIR/scripts/render_series_svg.py" \
+  --spec /app/work/series_spec.json \
+  --style /app/output/style_config.json \
+  --mapping /app/output/asset_mapping.json \
+  --output-dir /app/output
 
-### Step 4 — Side-by-Side Visual & Structural Consistency Audit
-Inspect all figures side-by-side (equal background brightness, identical palette saturation, consistent icon geometry, unified font family/size, exact object counts, preserved orientation & node counts, zero leftover old styles). Re-generate any outlier figure referencing the confirmed Anchor Figure directly.
-
-### Step 5 — Finalize `result.json` & Run Automated Series Audit
-Write `/app/output/result.json` containing `case_id`, all `output_contract` fields, per-figure `series_manifest` (including `figure_id`, `role`, `orientation`, `node_count`, `used_assets`, `output_files`), paths to reusable `style_config.json` & `asset_mapping.json`, `evidence`, `status`, and `uncertainties`. Then run:
-```bash
+# Step 4 & 5 — Audit consistency, build contact sheet, sync result.json & write Markdown report
 python3 "$SKILL_DIR/scripts/audit_series.py" \
   --brief /app/work/series_brief.json \
   --style /app/output/style_config.json \
   --mapping /app/output/asset_mapping.json \
   --output-dir /app/output \
-  --report-out /app/work/series_audit.json
+  --report-out /app/work/series_audit.json \
+  --contact-sheet-out /app/work/series_contact_sheet.png \
+  --md-report-out /app/output/series_consistency_report.md \
+  --sync-result
 ```
-Confirm `"passed": true` and `"error_count": 0`.
+
+Inspect `/app/work/series_contact_sheet.png` side-by-side and confirm `"passed": true` and `"error_count": 0` in `series_audit.json`. For incremental **Figure N+1** additions, call `build_style_registry.py --add-figure-json new_fig.json` and `render_series_svg.py --figure-id <new_id>` without altering the locked Anchor style.
