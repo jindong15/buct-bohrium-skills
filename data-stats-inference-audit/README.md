@@ -1,20 +1,14 @@
-# data-stats-inference-audit
+# data-stats-inference-audit (v3)
 
-Auditable, assumption-verified statistical analysis and scientific interpretation Skill for SQLite databases and CSV/TSV/XLSX snapshots (`challenge-c0e1e220`, v2). Pure Python 3.8+ stdlib with optional `scipy.stats`.
+Auditable, assumption-checked statistical analysis and scientific interpretation Skill (`challenge-c0e1e220`) supporting SQLite (`.db`/`.sqlite`/`.sqlite3` with `sql_audit_log.sql`), CSV/TSV, and sparse `.xlsx` datasets.
 
 ## Key Capabilities
-- Data-vs-reference table separation, coordinate-accurate `.xlsx` reading, and SQLite-vs-CSV snapshot parity checks.
-- Accurate `t_crit` 95% CIs, Classical & Welch One-Way ANOVA (`eta^2`, `omega^2`), Kruskal-Wallis (`epsilon^2`), multi-feature omnibus screening, and Holm/BH-FDR post-hoc tests.
-- Pure-stdlib Multivariable OLS regression (`R^2`, `adj_R^2`, `RMSE`, `F`, `beta`, `std_beta`, `SE`, `t`, `p_bh_fdr`, `95% CI`, `VIF`) + correlation BH-FDR.
-- Paired t-test / Wilcoxon signed-rank and Chi-square / `2×2` Fisher exact test + Cramér's V + Odds Ratio 95% CI.
-- Side-by-side sensitivity table (`Full Sample` vs `Deduplicated` vs `Outlier-Trimmed`), `chart_recommendations`, and independent methodological rigor validation.
+- **Role/ID Separation, Units & Parity**: Separates `data` vs `reference` tables, excludes ID columns, detects integer-coded classes (`y`, `target`, `origin`, `variety`), extracts header/dictionary units, and checks SQLite-vs-CSV snapshot parity.
+- **Exact Hypothesis Routing & `--target-cols` Screening**: Generalized `_t_ppf(prob, df)` honoring `--alpha`, Welch t / Mann-Whitney U, Classical & Welch One-Way ANOVA (`eta^2`, `omega^2`), Kruskal-Wallis (`eps^2`), Per-Group Normality table, sorted multi-feature screening, Paired t/Wilcoxon, and Chi-square / `2×2` Fisher + OR CI.
+- **Multivariable OLS + Residual Diagnostics + HC3**: `R^2`, `adj_R^2`, `RMSE`, model `F`, `std_beta`, `VIF`, `p_BH`, residual normality, Breusch-Pagan heteroscedasticity LM test, leverage / Cook's D, and HC3 heteroscedasticity-robust SEs (`se_hc3`, `p_hc3`).
+- **3-Way Sensitivity & Audit Gate**: Full vs Deduplicated vs Outlier-Trimmed side-by-side table, `reproduce.sh`, `sql_audit_log.sql`, empty/corrupt `status: "partial"`, `--sync-result`, strict `allow_nan=False`, and `validate_stats_result.py` reconciliation (`<= 1e-4`).
 
-## Layout
-- `SKILL.md` — Workflow, CLI flags, and Harbor runtime contract
-- `SUBMISSION.md` — Competition statement (`好任务` / `好作品` / `好效果`)
-- `GITHUB_URL.txt` — Public GitHub link
-- `references/statistical-decision-rules.md` — Decision matrix and interpretation guardrails
-- `scripts/inspect_stats_case.py` — SQLite/CSV/TSV/XLSX profiler & parity checker
-- `scripts/run_statistical_analysis.py` — Assumption-checked inference & sensitivity engine
-- `scripts/validate_stats_result.py` — Independent rigor & contract validator
-- `examples/self_test.py` — Zero-dependency 3-positive + 3-negative self-test suite
+## Quick Self-Test
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 examples/self_test.py
+```

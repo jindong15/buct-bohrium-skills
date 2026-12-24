@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency v2 positive (SQLite multi-group, continuous OLS, paired+contingency) & negative self-test."""
+"""Zero-dependency v3 comprehensive positive & negative self-test for data-stats-inference-audit."""
 from __future__ import annotations
 
 import json
@@ -10,6 +10,9 @@ import tempfile
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+INSPECT = str(SCRIPTS / "inspect_stats_case.py")
+RUN = str(SCRIPTS / "run_statistical_analysis.py")
+VALIDATE = str(SCRIPTS / "validate_stats_result.py")
 
 
 def run(args, expect=0):
@@ -23,154 +26,141 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
 
-        # ===== Positive Case A: SQLite 3-group DB with distractor data_dictionary table + 2 exact duplicates =====
-        in_a, work_a, out_a = root / "in_a", root / "work_a", root / "out_a"
-        in_a.mkdir(); work_a.mkdir(); out_a.mkdir()
-        db_path = in_a / "uci_iris_like.db"
-        conn = sqlite3.connect(str(db_path))
+        # ===== Test 1: SQLite Iris-like 3-group + data_dictionary + CSV parity + --target-cols + sql_audit_log =====
+        in1, w1, o1 = root / "in1", root / "w1", root / "o1"
+        in1.mkdir(); w1.mkdir(); o1.mkdir()
+        db1 = in1 / "iris.db"
+        conn = sqlite3.connect(str(db1))
         cur = conn.cursor()
-        # Alphabetically earlier distractor table
-        cur.execute("CREATE TABLE data_dictionary (column_name TEXT, description TEXT, unit TEXT);")
+        cur.execute("CREATE TABLE data_dictionary (column_name TEXT, unit TEXT, description TEXT);")
         cur.executemany("INSERT INTO data_dictionary VALUES (?, ?, ?);", [
-            ("petal_length", "Petal length", "cm"), ("sepal_width", "Sepal width", "cm"),
+            ("sepal_len", "cm", "Sepal length"),
+            ("petal_len", "cm", "Petal length"),
         ])
-        cur.execute("CREATE TABLE measurements (species TEXT, petal_length REAL, sepal_width REAL, petal_width REAL);")
-        rows_a = [
-            ("setosa", 1.4, 3.5, 0.2), ("setosa", 1.4, 3.5, 0.2), ("setosa", 1.5, 3.4, 0.2), ("setosa", 1.3, 3.2, 0.2), ("setosa", 1.6, 3.6, 0.3), ("setosa", 1.5, 3.7, 0.2),
-            ("versicolor", 4.5, 2.8, 1.3), ("versicolor", 4.7, 3.0, 1.5), ("versicolor", 4.4, 2.7, 1.3), ("versicolor", 4.6, 2.9, 1.4), ("versicolor", 4.5, 2.8, 1.3), ("versicolor", 4.8, 3.1, 1.5),
-            ("virginica", 5.8, 3.0, 2.0), ("virginica", 6.0, 3.2, 2.2), ("virginica", 5.6, 2.8, 1.9), ("virginica", 5.9, 3.1, 2.1), ("virginica", 6.1, 3.0, 2.3), ("virginica", 5.7, 2.9, 2.0),
+        cur.execute("CREATE TABLE iris (species TEXT, sepal_len REAL, petal_len REAL, extra_feat REAL);")
+        iris_rows = [
+            ("setosa", 5.1, 1.4, 0.2), ("setosa", 5.1, 1.4, 0.2), ("setosa", 4.9, 1.4, 0.2), ("setosa", 4.7, 1.3, 0.2), ("setosa", 5.0, 1.5, 0.3),
+            ("versicolor", 7.0, 4.7, 1.4), ("versicolor", 6.4, 4.5, 1.5), ("versicolor", 6.9, 4.9, 1.5), ("versicolor", 5.5, 4.0, 1.3), ("versicolor", 6.5, 4.6, 1.5),
+            ("virginica", 6.3, 6.0, 2.5), ("virginica", 5.8, 5.1, 1.9), ("virginica", 7.1, 5.9, 2.1), ("virginica", 6.3, 5.6, 1.8), ("virginica", 6.5, 5.8, 2.2),
         ]
-        cur.executemany("INSERT INTO measurements VALUES (?, ?, ?, ?);", rows_a)
-        conn.commit()
-        conn.close()
-
-        (in_a / "case.json").write_text(json.dumps({
-            "case_id": "self-test-stats-v2-group",
-            "group_col": "species",
-            "target_col": "petal_length",
-            "output_contract": {"required_fields": ["case_id", "descriptives", "effect_sizes", "chart_recommendations", "status", "sources", "uncertainty"]},
-        }), encoding="utf-8")
-
-        run([sys.executable, str(SCRIPTS / "inspect_stats_case.py"), "--input-dir", str(in_a), "--out-dir", str(work_a)])
-        run([sys.executable, str(SCRIPTS / "run_statistical_analysis.py"), "--profile", str(work_a / "stats_profile.json"), "--out-dir", str(out_a), "--seed", "42"])
-        run([
-            sys.executable, str(SCRIPTS / "validate_stats_result.py"),
-            "--profile", str(work_a / "stats_profile.json"),
-            "--stats-json", str(out_a / "statistical_results.json"),
-            "--report", str(out_a / "statistical_report.md"),
-            "--result", str(out_a / "result.json"),
-            "--case", str(in_a / "case.json"),
-        ], expect=0)
-
-        res_a = json.loads((out_a / "statistical_results.json").read_text(encoding="utf-8"))
-        assert res_a["source_metadata"]["table_name"] == "measurements", res_a["source_metadata"]
-        assert res_a["exact_duplicate_rows"] == 2
-        assert "welch_oneway_anova" in res_a["primary_analysis"]["group_comparison"]
-        assert "omega_squared" in res_a["primary_analysis"]["group_comparison"]["oneway_anova"]
-        assert len(res_a["primary_analysis"]["multi_feature_group_comparisons"]) == 3
-        assert "Deduplicated" in (out_a / "statistical_report.md").read_text(encoding="utf-8")
-
-        # ===== Positive Case B: Continuous multivariable OLS + VIF + duplicate + outlier =====
-        in_b, work_b, out_b = root / "in_b", root / "work_b", root / "out_b"
-        in_b.mkdir(); work_b.mkdir(); out_b.mkdir()
-        csv_lines = ["cement,water,age,strength"]
-        data_b = [
-            (200, 180, 7, 18.2), (250, 175, 14, 26.5), (300, 165, 28, 38.0), (350, 160, 28, 44.1),
-            (400, 155, 56, 54.0), (450, 150, 90, 62.3), (220, 190, 3, 14.0), (280, 170, 14, 30.2),
-            (320, 162, 28, 41.5), (380, 158, 60, 51.8), (420, 152, 90, 59.0), (300, 165, 28, 38.0),
-            (360, 168, 35, 118.0),  # intentional outlier
-        ]
-        for row in data_b:
-            csv_lines.append(",".join(map(str, row)))
-        (in_b / "concrete_like.csv").write_text("\n".join(csv_lines) + "\n", encoding="utf-8")
-        (in_b / "case.json").write_text(json.dumps({
-            "case_id": "self-test-stats-v2-ols",
-            "target_col": "strength",
-            "corr_cols": ["cement", "water", "age"],
-            "output_contract": {"required_fields": ["case_id", "regression", "correlations", "status", "sources", "uncertainty"]},
-        }), encoding="utf-8")
-
-        run([sys.executable, str(SCRIPTS / "inspect_stats_case.py"), "--input-dir", str(in_b), "--out-dir", str(work_b)])
-        run([
-            sys.executable, str(SCRIPTS / "run_statistical_analysis.py"),
-            "--profile", str(work_b / "stats_profile.json"), "--out-dir", str(out_b),
-            "--corr-cols", "cement,water,age", "--seed", "42",
-        ])
-        run([
-            sys.executable, str(SCRIPTS / "validate_stats_result.py"),
-            "--profile", str(work_b / "stats_profile.json"),
-            "--stats-json", str(out_b / "statistical_results.json"),
-            "--report", str(out_b / "statistical_report.md"),
-            "--result", str(out_b / "result.json"),
-            "--case", str(in_b / "case.json"),
-        ], expect=0)
-        res_b = json.loads((out_b / "statistical_results.json").read_text(encoding="utf-8"))
-        ols = res_b["primary_analysis"]["multivariable_ols"]
-        assert ols is not None and ols["r2"] is not None and len(ols["coefficients"]) == 3
-        assert all(c["vif"] is not None for c in ols["coefficients"])
-        assert res_b["outlier_trimmed_sensitivity_analysis"] is not None
-
-        # ===== Positive Case C: Paired + 2x2 Contingency =====
-        in_c, work_c, out_c = root / "in_c", root / "work_c", root / "out_c"
-        in_c.mkdir(); work_c.mkdir(); out_c.mkdir()
-        (in_c / "paired_cont.csv").write_text(
-            "arm,response,pre,post\n"
-            "ctrl,no,10.0,10.2\nctrl,no,11.1,11.0\nctrl,yes,9.8,10.4\nctrl,no,12.0,11.9\n"
-            "ctrl,no,10.5,10.6\ntreat,yes,10.1,14.5\ntreat,yes,9.9,14.2\ntreat,yes,11.2,15.8\n"
-            "treat,yes,10.8,15.0\ntreat,no,10.3,12.1\n",
+        cur.executemany("INSERT INTO iris VALUES (?, ?, ?, ?);", iris_rows)
+        conn.commit(); conn.close()
+        (in1 / "iris_snapshot.csv").write_text(
+            "species,sepal_len,petal_len,extra_feat\n" + "\n".join(f"{a},{b},{c},{d}" for a, b, c, d in iris_rows) + "\n",
             encoding="utf-8",
         )
-        (in_c / "case.json").write_text(json.dumps({
-            "case_id": "self-test-stats-v2-paired",
-            "group_col": "arm",
-            "target_col": "post",
-            "paired_cols": ["pre", "post"],
-            "contingency_cols": ["arm", "response"],
-            "output_contract": {"required_fields": ["case_id", "paired_analysis", "contingency_analysis", "status", "sources", "uncertainty"]},
+        (in1 / "case.json").write_text(json.dumps({
+            "case_id": "test-1-iris-v3",
+            "group_col": "species",
+            "target_col": "petal_len",
+            "output_contract": {"required_fields": ["case_id", "status", "sources", "uncertainty", "sql_log", "descriptives", "effect_size"]},
         }), encoding="utf-8")
-        run([sys.executable, str(SCRIPTS / "inspect_stats_case.py"), "--input-dir", str(in_c), "--out-dir", str(work_c)])
-        run([
-            sys.executable, str(SCRIPTS / "run_statistical_analysis.py"),
-            "--profile", str(work_c / "stats_profile.json"), "--out-dir", str(out_c),
-            "--paired-cols", "pre,post", "--contingency-cols", "arm,response",
-        ])
-        run([
-            sys.executable, str(SCRIPTS / "validate_stats_result.py"),
-            "--profile", str(work_c / "stats_profile.json"),
-            "--stats-json", str(out_c / "statistical_results.json"),
-            "--report", str(out_c / "statistical_report.md"),
-            "--result", str(out_c / "result.json"),
-        ], expect=0)
-        res_c = json.loads((out_c / "statistical_results.json").read_text(encoding="utf-8"))
-        assert res_c["primary_analysis"]["paired_analysis"]["paired_t_test"]["cohens_dz"] is not None
-        assert "fisher_exact_p" in res_c["primary_analysis"]["contingency_analysis"]
-        assert "odds_ratio_ci95" in res_c["primary_analysis"]["contingency_analysis"]
 
-        # ===== 3 Negative Guards =====
-        # (a) Strip effect_size_summary & assumption_checks
-        bad_a = json.loads((out_a / "statistical_results.json").read_text(encoding="utf-8"))
-        bad_a["primary_analysis"]["group_comparison"].pop("effect_size_summary", None)
-        bad_a["primary_analysis"]["group_comparison"].pop("assumption_checks", None)
-        p_ba = work_a / "bad_a.json"
-        p_ba.write_text(json.dumps(bad_a), encoding="utf-8")
-        run([sys.executable, str(SCRIPTS / "validate_stats_result.py"), "--profile", str(work_a / "stats_profile.json"),
-             "--stats-json", str(p_ba), "--report", str(out_a / "statistical_report.md"), "--result", str(out_a / "result.json")], expect=1)
+        run([sys.executable, INSPECT, "--input-dir", str(in1), "--out-dir", str(w1)])
+        prof1 = json.loads((w1 / "stats_profile.json").read_text(encoding="utf-8"))
+        assert prof1["snapshot_parity"]["row_count_match"] is True
+        assert prof1["dictionary_units"]["petal_len"]["unit"] == "cm"
 
-        # (b) Remove practical significance discussion from report
-        bad_rep = work_a / "bad_rep.md"
-        bad_rep.write_text((out_a / "statistical_report.md").read_text(encoding="utf-8").replace("Practical Significance", "Summary").replace("practical significance", "summary"), encoding="utf-8")
-        run([sys.executable, str(SCRIPTS / "validate_stats_result.py"), "--profile", str(work_a / "stats_profile.json"),
-             "--stats-json", str(out_a / "statistical_results.json"), "--report", str(bad_rep), "--result", str(out_a / "result.json")], expect=1)
+        run([sys.executable, RUN, "--profile", str(w1 / "stats_profile.json"), "--out-dir", str(o1), "--target-cols", "sepal_len,petal_len", "--seed", "42"])
+        run([sys.executable, VALIDATE, "--profile", str(w1 / "stats_profile.json"), "--stats-json", str(o1 / "statistical_results.json"),
+             "--report", str(o1 / "statistical_report.md"), "--result", str(o1 / "result.json"), "--case", str(in1 / "case.json")], expect=0)
+        st1 = json.loads((o1 / "statistical_results.json").read_text(encoding="utf-8"))
+        scr_feats = {x["feature"] for x in st1["primary_analysis"]["multi_feature_group_comparisons"]}
+        assert scr_feats == {"sepal_len", "petal_len"}, f"--target-cols filter not honored: {scr_feats}"
+        assert (o1 / "sql_audit_log.sql").is_file() and (o1 / "reproduce.sh").is_file()
+        rep1 = (o1 / "statistical_report.md").read_text(encoding="utf-8")
+        assert "Per-Group Summary & Normality Table" in rep1 and "`cm`" in rep1
 
-        # (c) Strip deduplicated_sensitivity_analysis when duplicates > 0
-        bad_c = json.loads((out_a / "statistical_results.json").read_text(encoding="utf-8"))
-        bad_c["deduplicated_sensitivity_analysis"] = None
-        p_bc = work_a / "bad_c.json"
-        p_bc.write_text(json.dumps(bad_c), encoding="utf-8")
-        run([sys.executable, str(SCRIPTS / "validate_stats_result.py"), "--profile", str(work_a / "stats_profile.json"),
-             "--stats-json", str(p_bc), "--report", str(out_a / "statistical_report.md"), "--result", str(out_a / "result.json")], expect=1)
+        # ===== Test 2: Concrete-style continuous + row_id + duplicates + outlier -> OLS residual diagnostics + HC3 + 3-way sens =====
+        in2, w2, o2 = root / "in2", root / "w2", root / "o2"
+        in2.mkdir(); w2.mkdir(); o2.mkdir()
+        lines2 = ["row_id,cement (kg/m3),water (kg/m3),age (d),strength (MPa)"]
+        for i in range(1, 25):
+            cem = 200 + i * 11
+            wat = 145 + (i % 5) * 9
+            age = 7 + (i % 4) * 14
+            st_v = round(0.08 * cem - 0.11 * wat + 0.32 * age + (i % 3) * 0.8, 2)
+            if i == 24:
+                st_v = 190.0  # clear outlier
+            lines2.append(f"{i},{cem},{wat},{age},{st_v}")
+        lines2.append(lines2[2])  # exact duplicate
+        (in2 / "concrete.csv").write_text("\n".join(lines2) + "\n", encoding="utf-8")
+        (in2 / "case.json").write_text(json.dumps({"case_id": "test-2-concrete-v3"}), encoding="utf-8")
 
-    print("ALL DATA-STATS-INFERENCE-AUDIT V2 SELF-TESTS PASSED!")
+        run([sys.executable, INSPECT, "--input-dir", str(in2), "--out-dir", str(w2)])
+        run([sys.executable, RUN, "--profile", str(w2 / "stats_profile.json"), "--out-dir", str(o2)])
+        run([sys.executable, VALIDATE, "--profile", str(w2 / "stats_profile.json"), "--stats-json", str(o2 / "statistical_results.json"),
+             "--report", str(o2 / "statistical_report.md"), "--result", str(o2 / "result.json"), "--case", str(in2 / "case.json")], expect=0)
+        st2 = json.loads((o2 / "statistical_results.json").read_text(encoding="utf-8"))
+        assert "row_id" in st2["source_metadata"]["id_columns"]
+        assert "row_id" not in st2["primary_analysis"]["descriptives"]
+        ols2 = st2["primary_analysis"]["multivariable_ols"]
+        assert ols2["residual_diagnostics"]["breusch_pagan"]["p_value"] is not None
+        assert ols2["residual_diagnostics"]["max_cooks_d"] >= 0.0
+        assert all("se_hc3" in cf and "p_hc3" in cf for cf in ols2["coefficients"])
+        assert st2["deduplicated_sensitivity_analysis"] is not None and st2["outlier_trimmed_sensitivity_analysis"] is not None
+
+        # ===== Test 3: Wine-style integer-coded `y` (1,2,3) -> sorted multi-feature screening =====
+        in3, w3, o3 = root / "in3", root / "w3", root / "o3"
+        in3.mkdir(); w3.mkdir(); o3.mkdir()
+        lines3 = ["y,alcohol,flavanoids,color_intensity,proline,hue"]
+        for cls in (1, 2, 3):
+            for k in range(8):
+                lines3.append(f"{cls},{11.5+cls+k*0.1:.2f},{3.2-cls*0.7+k*0.08:.2f},{2.0+cls*1.5+k*0.12:.2f},{400+cls*250+k*15},{1.2-cls*0.15+k*0.02:.2f}")
+        (in3 / "wine.csv").write_text("\n".join(lines3) + "\n", encoding="utf-8")
+        (in3 / "case.json").write_text(json.dumps({"case_id": "test-3-wine-v3"}), encoding="utf-8")
+        run([sys.executable, INSPECT, "--input-dir", str(in3), "--out-dir", str(w3)])
+        prof3 = json.loads((w3 / "stats_profile.json").read_text(encoding="utf-8"))
+        assert "y" in prof3["tabular_sources"][0]["categorical_columns"], prof3["tabular_sources"][0]
+        run([sys.executable, RUN, "--profile", str(w3 / "stats_profile.json"), "--out-dir", str(o3)])
+        run([sys.executable, VALIDATE, "--profile", str(w3 / "stats_profile.json"), "--stats-json", str(o3 / "statistical_results.json"),
+             "--report", str(o3 / "statistical_report.md"), "--result", str(o3 / "result.json")], expect=0)
+        st3 = json.loads((o3 / "statistical_results.json").read_text(encoding="utf-8"))
+        etas = [x["eta_squared"] for x in st3["primary_analysis"]["multi_feature_group_comparisons"]]
+        assert etas == sorted(etas, reverse=True) and len(etas) == 5
+
+        # ===== Test 4: Paired + 2x2 Contingency (Fisher exact + OR 95% CI) =====
+        in4, w4, o4 = root / "in4", root / "w4", root / "o4"
+        in4.mkdir(); w4.mkdir(); o4.mkdir()
+        (in4 / "paired_cont.csv").write_text(
+            "arm,outcome,pre,post\n"
+            "ctrl,no,10.0,10.2\nctrl,no,11.1,11.0\nctrl,no,9.8,10.1\nctrl,yes,10.5,11.8\nctrl,no,10.2,10.3\n"
+            "treat,yes,10.1,13.5\ntreat,yes,9.9,13.2\ntreat,yes,10.4,14.1\ntreat,yes,10.0,12.9\ntreat,no,10.3,10.5\n",
+            encoding="utf-8",
+        )
+        (in4 / "case.json").write_text(json.dumps({"case_id": "test-4-paired-cont"}), encoding="utf-8")
+        run([sys.executable, INSPECT, "--input-dir", str(in4), "--out-dir", str(w4)])
+        run([sys.executable, RUN, "--profile", str(w4 / "stats_profile.json"), "--out-dir", str(o4),
+             "--paired-cols", "pre,post", "--contingency-cols", "arm,outcome"])
+        run([sys.executable, VALIDATE, "--profile", str(w4 / "stats_profile.json"), "--stats-json", str(o4 / "statistical_results.json"),
+             "--report", str(o4 / "statistical_report.md"), "--result", str(o4 / "result.json")], expect=0)
+        st4 = json.loads((o4 / "statistical_results.json").read_text(encoding="utf-8"))
+        assert "fisher_exact_p" in st4["primary_analysis"]["contingency_analysis"]
+        assert st4["primary_analysis"]["paired_analysis"]["n"] == 10
+
+        # ===== Test 5: Empty table & corrupted DB -> rc=0, status='partial' =====
+        in_e, w_e, o_e = root / "in_e", root / "w_e", root / "o_e"
+        in_e.mkdir(); w_e.mkdir(); o_e.mkdir()
+        (in_e / "corrupt.db").write_bytes(b"\x00\xffNOT_A_VALID_SQLITE_DB")
+        (in_e / "case.json").write_text(json.dumps({"case_id": "test-5-corrupt"}), encoding="utf-8")
+        run([sys.executable, INSPECT, "--input-dir", str(in_e), "--out-dir", str(w_e)])
+        run([sys.executable, RUN, "--profile", str(w_e / "stats_profile.json"), "--out-dir", str(o_e)], expect=0)
+        assert json.loads((o_e / "result.json").read_text(encoding="utf-8"))["status"] == "partial"
+
+        # ===== Test 6: --sync-result + Negative report drift check =====
+        patch_p = root / "patch.json"
+        patch_p.write_text(json.dumps({"case_id": "HIJACK", "extra_verified": True}), encoding="utf-8")
+        run([sys.executable, RUN, "--out-dir", str(o1), "--sync-result", str(patch_p)], expect=0)
+        synced = json.loads((o1 / "result.json").read_text(encoding="utf-8"))
+        assert synced["case_id"] == "test-1-iris-v3" and synced["extra_verified"] is True
+
+        bad_rep = w1 / "bad_report.md"
+        tmean = str(st1["primary_analysis"]["descriptives"]["petal_len"]["mean"])
+        bad_rep.write_text(rep1.replace(f"`target_mean`: {tmean}", "`target_mean`: 999.99"), encoding="utf-8")
+        run([sys.executable, VALIDATE, "--profile", str(w1 / "stats_profile.json"), "--stats-json", str(o1 / "statistical_results.json"),
+             "--report", str(bad_rep), "--result", str(o1 / "result.json")], expect=1)
+
+    print("ALL DATA-STATS-INFERENCE-AUDIT V3 SELF-TESTS PASSED!")
     return 0
 
 

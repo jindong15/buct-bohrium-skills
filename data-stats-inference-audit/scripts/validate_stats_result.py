@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
 """
-validate_stats_result.py — v2 independent methodological rigor & Harbor contract auditor
+validate_stats_result.py — v3 independent methodological rigor, residual diagnostics,
+raw SHA-256 integrity, finite-JSON, report reconciliation & Harbor contract auditor
 for data-stats-inference-audit (challenge-c0e1e220).
-
-Checks:
-1. Assumption diagnostics (normality + variance homogeneity) present for group comparisons.
-2. Effect sizes & valid finite 95% CIs (lo <= hi) present on every inferential result.
-3. Multiple-comparison adjustment (Holm / BH-FDR) for >=3-group designs & >=2 correlations.
-4. Multivariable OLS (r2, adj_r2, coefficients with ci95 & vif) when continuous predictors >= 2 & no group comparison.
-5. Exact-duplicate sensitivity analysis present in JSON & report whenever exact_duplicate_rows > 0.
-6. chart_recommendations present and practical vs statistical significance distinguished in report.
-7. Harbor case_id, status, sources, uncertainty & output_contract fields satisfied.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def _check_ci95(ci: Any, label: str, errors: List[str]) -> None:
@@ -35,6 +36,10 @@ def _check_ci95(ci: Any, label: str, errors: List[str]) -> None:
         errors.append(f"Non-numeric 95% CI for {label}: {ci!r}")
 
 
+def _has_nonfinite_json_token(raw_text: str) -> bool:
+    return bool(re.search(r'(?<!")\b(?:NaN|Infinity|-Infinity)\b(?!")', raw_text))
+
+
 def validate_stats(
     profile_path: Path,
     stats_json_path: Path,
@@ -47,61 +52,106 @@ def validate_stats(
 
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
     raw_stats_txt = stats_json_path.read_text(encoding="utf-8")
-    if re.search(r"\b(?:NaN|Infinity|-Infinity)\b", raw_stats_txt):
+    raw_res_txt = result_path.read_text(encoding="utf-8")
+    if _has_nonfinite_json_token(raw_stats_txt):
         errors.append("statistical_results.json contains non-standard NaN/Infinity tokens.")
+    if _has_nonfinite_json_token(raw_res_txt):
+        errors.append("result.json contains non-standard NaN/Infinity tokens.")
     stats = json.loads(raw_stats_txt)
-    res = json.loads(result_path.read_text(encoding="utf-8"))
+    res = json.loads(raw_res_txt)
     report = report_md_path.read_text(encoding="utf-8")
 
+    # 1. Raw input SHA-256 immutability
+    in_dir = Path(profile.get("input_dir", ""))
+    for rel, orig_hash in (profile.get("raw_checksums") or {}).items():
+        fp = in_dir / rel
+        if not fp.is_file() or _sha256(fp) != orig_hash:
+            errors.append(f"Raw input integrity violation: {rel}")
+
+    # 2. Required companion artifacts
+    out_dir = stats_json_path.parent
+    repro_p = out_dir / "reproduce.sh"
+    if not repro_p.is_file() or repro_p.stat().st_size == 0:
+        errors.append("Missing or empty required artifact: reproduce.sh")
+    if stats.get("sql_audit_log_path"):
+        sp = out_dir / str(stats["sql_audit_log_path"])
+        if not sp.is_file() or sp.stat().st_size == 0:
+            errors.append(f"Missing or empty SQL audit log: {stats['sql_audit_log_path']}")
+
+    is_partial = stats.get("status") == "partial"
     prim = stats.get("primary_analysis") or {}
-    if not prim.get("descriptives"):
-        errors.append("Missing descriptive statistics in primary_analysis.")
-    else:
-        for col, d in prim["descriptives"].items():
-            if d.get("n", 0) >= 2:
-                if "ci95_mean" not in d:
-                    errors.append(f"Descriptive stats for '{col}' missing 95% CI ('ci95_mean').")
-                else:
-                    _check_ci95(d["ci95_mean"], f"descriptives.{col}.ci95_mean", errors)
 
-    gc = prim.get("group_comparison") or {}
-    if gc:
-        if not gc.get("assumption_checks"):
-            errors.append("Group comparison missing assumption_checks (normality / variance homogeneity).")
-        if not gc.get("effect_size_summary"):
-            errors.append("Group comparison missing effect_size_summary (bare p-values forbidden).")
-        if gc.get("design") == "multi_group_independent":
-            ph = gc.get("post_hoc_pairwise") or []
-            if not ph:
-                errors.append("Multi-group comparison (>=3 groups) missing post_hoc_pairwise comparisons.")
-            else:
-                for p in ph:
-                    if "welch_p_holm" not in p or "mwu_p_bh_fdr" not in p:
-                        errors.append(f"Post-hoc pair {p.get('pair')} missing Holm/BH-FDR multiplicity adjustment.")
-                        break
-                    if "ci95_diff_analytic" not in p:
-                        errors.append(f"Post-hoc pair {p.get('pair')} missing 95% CI.")
-                        break
-                    _check_ci95(p["ci95_diff_analytic"], f"post_hoc.{p.get('pair')}", errors)
-
-    corrs = prim.get("correlations") or []
-    valid_corrs = [c for c in corrs if c.get("pearson_p") is not None]
-    if len(valid_corrs) >= 2:
-        for c in valid_corrs:
-            if "pearson_p_bh_fdr" not in c or "spearman_p_bh_fdr" not in c:
-                errors.append(f"Correlation '{c.get('x_col')}' vs '{c.get('y_col')}' missing BH-FDR multiplicity adjustment.")
-                break
-
-    ols = prim.get("multivariable_ols")
-    if not gc and len(valid_corrs) >= 2:
-        if not ols or ols.get("r2") is None or ols.get("adj_r2") is None:
-            errors.append("Continuous multivariable dataset (>=2 predictors, no group comparison) missing multivariable_ols (r2/adj_r2).")
+    if not is_partial:
+        if not prim.get("descriptives"):
+            errors.append("Missing descriptive statistics in primary_analysis.")
         else:
-            for cf in ols.get("coefficients") or []:
-                if "ci95" not in cf or "vif" not in cf:
-                    errors.append(f"OLS coefficient '{cf.get('predictor')}' missing ci95 or vif.")
+            for col, d in prim["descriptives"].items():
+                if d.get("n", 0) >= 2:
+                    if "ci95_mean" not in d:
+                        errors.append(f"Descriptive stats for '{col}' missing CI ('ci95_mean').")
+                    else:
+                        _check_ci95(d["ci95_mean"], f"descriptives.{col}.ci95_mean", errors)
+
+        gc = prim.get("group_comparison") or {}
+        if gc:
+            if not gc.get("assumption_checks"):
+                errors.append("Group comparison missing assumption_checks (normality / variance homogeneity).")
+            if not gc.get("effect_size_summary"):
+                errors.append("Group comparison missing effect_size_summary (bare p-values forbidden).")
+            if gc.get("design") == "multi_group_independent":
+                ph = gc.get("post_hoc_pairwise") or []
+                if not ph:
+                    errors.append("Multi-group comparison (>=3 groups) missing post_hoc_pairwise comparisons.")
+                else:
+                    for p in ph:
+                        if "welch_p_holm" not in p or "mwu_p_bh_fdr" not in p:
+                            errors.append(f"Post-hoc pair {p.get('pair')} missing Holm/BH-FDR multiplicity adjustment.")
+                            break
+                        if "ci95_diff_analytic" not in p:
+                            errors.append(f"Post-hoc pair {p.get('pair')} missing CI.")
+                            break
+                        _check_ci95(p["ci95_diff_analytic"], f"post_hoc.{p.get('pair')}", errors)
+
+        corrs = prim.get("correlations") or []
+        valid_corrs = [c for c in corrs if c.get("pearson_p") is not None]
+        if len(valid_corrs) >= 2:
+            for c in valid_corrs:
+                if "pearson_p_bh_fdr" not in c or "spearman_p_bh_fdr" not in c:
+                    errors.append(f"Correlation '{c.get('x_col')}' vs '{c.get('y_col')}' missing BH-FDR multiplicity adjustment.")
+                    break
+
+        ols = prim.get("multivariable_ols")
+        if not gc and len(valid_corrs) >= 2:
+            if not ols or ols.get("r2") is None or ols.get("adj_r2") is None:
+                errors.append("Continuous multivariable dataset (>=2 predictors, no group comparison) missing multivariable_ols (r2/adj_r2).")
+        if ols and ols.get("coefficients"):
+            rd = ols.get("residual_diagnostics") or {}
+            if not rd.get("normality") or not rd.get("breusch_pagan"):
+                errors.append("multivariable_ols missing residual_diagnostics (normality / breusch_pagan).")
+            for cf in ols["coefficients"]:
+                if "ci95" not in cf or "vif" not in cf or "se_hc3" not in cf:
+                    errors.append(f"OLS coefficient '{cf.get('predictor')}' missing ci95, vif, or se_hc3.")
                     break
                 _check_ci95(cf["ci95"], f"ols.{cf.get('predictor')}.ci95", errors)
+
+        # Numeric report reconciliation within 1e-4
+        def _chk_num(label: str, expected: Any) -> None:
+            if expected is None:
+                return
+            m = re.search(rf"`{re.escape(label)}`:\s*([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)", report, re.I)
+            if not m:
+                errors.append(f"statistical_report.md missing reconciled metric `{label}`.")
+                return
+            got = float(m.group(1))
+            if abs(got - float(expected)) > 1e-4:
+                errors.append(f"Numeric drift for `{label}`: report={got} vs json={expected} (> 1e-4).")
+
+        _chk_num("rows_total", prim.get("row_count"))
+        t_col = stats.get("target_col")
+        if t_col and t_col in (prim.get("descriptives") or {}):
+            td = prim["descriptives"][t_col]
+            _chk_num("target_mean", td.get("mean"))
+            _chk_num("target_sd", td.get("sd"))
 
     if not stats.get("chart_recommendations"):
         errors.append("Missing chart_recommendations in statistical_results.json.")
@@ -128,6 +178,10 @@ def validate_stats(
         if ck not in res:
             errors.append(f"result.json missing output_contract field '{ck}'.")
 
+    low_cf = res.get("low_confidence_fields") or []
+    if low_cf:
+        warnings.append(f"output_contract fields mapped with low-confidence fallback: {low_cf}")
+
     return {
         "passed": len(errors) == 0,
         "error_count": len(errors),
@@ -138,7 +192,7 @@ def validate_stats(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate statistical rigor, effect sizes, CIs, OLS/VIF & Harbor contract (v2).")
+    parser = argparse.ArgumentParser(description="Validate statistical rigor, residual diagnostics, integrity & Harbor contract (v3).")
     parser.add_argument("--profile", required=True)
     parser.add_argument("--stats-json", required=True)
     parser.add_argument("--report", required=True)
@@ -148,11 +202,8 @@ def main() -> int:
     args = parser.parse_args()
 
     rep = validate_stats(
-        Path(args.profile),
-        Path(args.stats_json),
-        Path(args.report),
-        Path(args.result),
-        Path(args.case) if args.case else None,
+        Path(args.profile), Path(args.stats_json), Path(args.report),
+        Path(args.result), Path(args.case) if args.case else None,
     )
     txt = json.dumps(rep, ensure_ascii=False, indent=2) + "\n"
     if args.out_audit:

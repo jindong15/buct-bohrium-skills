@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
-inspect_stats_case.py — v2 profiler for SQLite databases (.db/.sqlite/.sqlite3)
+inspect_stats_case.py — v3 profiler for SQLite databases (.db/.sqlite/.sqlite3)
 and tabular files (CSV/TSV/XLSX) for data-stats-inference-audit (challenge-c0e1e220).
 
-Pure Python 3.8+ stdlib (uses builtin sqlite3 + coordinate-accurate zipfile XLSX reader).
-Classifies data tables vs reference/dictionary tables, checks SQLite-vs-CSV snapshot parity,
-and records row/NULL/duplicate/zero-variance profiles and Harbor output_contract keys.
+Pure Python 3.8+ stdlib. Key v3 enhancements:
+- ID-column detection (`id`, `row_id`, sequential integer IDs) excluded from numeric/cat roles.
+- Expanded integer-coded categorical keywords (incl. `y`, `origin`, `variety`, `target`, etc.).
+- Parenthetical column unit extraction (`strength (MPa)`) + reference dictionary parsing.
+- Full raw SHA-256 checksums, read-only SQL audit query capture, output_contract_schema,
+  embedded reference-table previews in stats_digest.md, and resilient CSV/SQLite error capture.
 """
 
 from __future__ import annotations
@@ -27,6 +30,14 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 MISSING_STRS = {"", "na", "n/a", "null", "none", "nan", "-", "--"}
 REF_NAME_RE = re.compile(r"(dict|dictionary|meta|schema|codebook|rule|readme|provenance|note)", re.I)
 REF_HDR_KEYS = {"column_name", "field_name", "field", "variable", "description", "unit", "data_type", "role"}
+ID_NAME_RE = re.compile(r"^(?:id|row_?id|sample_?id|record_?id|index|unnamed:?\s*0|seq|no\.?)$", re.I)
+ID_SUB_RE = re.compile(r"(?:^|_)(?:id|idx|index|seq|no)(?:$|_)", re.I)
+UNIT_PAREN_RE = re.compile(r"\(([^()]+)\)")
+CAT_KEYWORDS = (
+    "class", "species", "group", "type", "cultivar", "category", "label",
+    "target", "treatment", "variety", "origin", "grade", "cluster",
+    "strata", "cohort", "batch", "arm",
+)
 
 
 def _sha256(path: Path) -> str:
@@ -54,6 +65,29 @@ def _extract_contract_keys(case_data: Dict[str, Any]) -> List[str]:
     return sorted(keys)
 
 
+def _extract_contract_schema(case_data: Dict[str, Any]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    oc = case_data.get("output_contract")
+    if isinstance(oc, dict):
+        props = oc.get("properties") or oc.get("fields")
+        if isinstance(props, dict):
+            for k, v in props.items():
+                if isinstance(v, dict) and isinstance(v.get("type"), str):
+                    out[k] = v["type"].lower()
+    return out
+
+
+def _extract_column_units(columns: List[str]) -> Dict[str, str]:
+    units: Dict[str, str] = {}
+    for c in columns:
+        ms = UNIT_PAREN_RE.findall(str(c))
+        if ms:
+            cand = ms[-1].strip()
+            if cand and cand.lower() not in {"optional", "required", "text", "str", "id"}:
+                units[c] = cand
+    return units
+
+
 def _to_float(v: Any) -> Optional[float]:
     if v is None:
         return None
@@ -76,6 +110,10 @@ def _classify_role(name: str, columns: List[str]) -> str:
     if len(norm & REF_HDR_KEYS) >= 2:
         return "reference"
     return "data"
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
 
 
 def _excel_col_index(cell_ref: str) -> Optional[int]:
@@ -158,7 +196,9 @@ def _profile_rows(columns: List[str], rows: List[Tuple[Any, ...]]) -> Dict[str, 
     col_profiles: List[Dict[str, Any]] = []
     numeric_cols: List[str] = []
     categorical_cols: List[str] = []
+    id_cols: List[str] = []
     for idx, cname in enumerate(columns):
+        clow = cname.strip().lower()
         vals = [r[idx] if idx < len(r) else None for r in rows]
         non_null = [v for v in vals if v is not None and str(v).strip().lower() not in MISSING_STRS]
         n_miss = n_rows - len(non_null)
@@ -166,20 +206,39 @@ def _profile_rows(columns: List[str], rows: List[Tuple[Any, ...]]) -> Dict[str, 
         valid_nums = [x for x in nums if x is not None]
         distinct_str = sorted({str(v).strip() for v in non_null})
         is_numeric = len(non_null) > 0 and (len(valid_nums) / len(non_null) >= 0.85)
-        is_group_candidate = (not is_numeric and 2 <= len(distinct_str) <= 12) or (
-            is_numeric and 2 <= len(distinct_str) <= 6 and all(abs(x - round(x)) < 1e-9 for x in valid_nums)
-            and any(k in cname.lower() for k in ("class", "species", "group", "type", "cultivar", "category", "label", "target", "treatment"))
-        )
-        zero_var = False
-        if is_numeric and len(valid_nums) >= 2:
-            zero_var = (max(valid_nums) - min(valid_nums)) == 0.0
-        if is_numeric and not is_group_candidate:
-            numeric_cols.append(cname)
-        if is_group_candidate:
-            categorical_cols.append(cname)
+
+        is_seq_id = False
+        if is_numeric and len(valid_nums) == n_rows and n_rows >= 10 and ID_SUB_RE.search(clow):
+            if all(abs(x - round(x)) < 1e-9 for x in valid_nums):
+                ints = [int(round(x)) for x in valid_nums]
+                if ints == list(range(n_rows)) or ints == list(range(1, n_rows + 1)):
+                    is_seq_id = True
+        is_id = bool(ID_NAME_RE.match(clow)) or is_seq_id
+
+        if is_id:
+            id_cols.append(cname)
+            role_lbl = "id"
+            zero_var = False
+        else:
+            is_cat_kw = (clow == "y") or any(k in clow for k in CAT_KEYWORDS)
+            is_group_candidate = (not is_numeric and 2 <= len(distinct_str) <= 12) or (
+                is_numeric
+                and 2 <= len(distinct_str) <= 10
+                and all(abs(x - round(x)) < 1e-9 for x in valid_nums)
+                and is_cat_kw
+            )
+            zero_var = False
+            if is_numeric and len(valid_nums) >= 2:
+                zero_var = (max(valid_nums) - min(valid_nums)) == 0.0
+            if is_numeric and not is_group_candidate:
+                numeric_cols.append(cname)
+            if is_group_candidate:
+                categorical_cols.append(cname)
+            role_lbl = "categorical_group" if is_group_candidate else ("numeric" if is_numeric else "text_or_id")
+
         col_profiles.append({
             "name": cname,
-            "inferred_role": "categorical_group" if is_group_candidate else ("numeric" if is_numeric else "text_or_id"),
+            "inferred_role": role_lbl,
             "non_null_count": len(non_null),
             "missing_count": n_miss,
             "missing_rate": round(n_miss / max(1, n_rows), 4),
@@ -192,27 +251,78 @@ def _profile_rows(columns: List[str], rows: List[Tuple[Any, ...]]) -> Dict[str, 
         "exact_duplicate_rows": exact_dups,
         "unique_row_count": n_rows - exact_dups,
         "columns": col_profiles,
+        "column_units": _extract_column_units(columns),
         "numeric_columns": numeric_cols,
         "categorical_columns": categorical_cols,
+        "id_columns": id_cols,
     }
 
 
-def _inspect_sqlite(db_path: Path, rel: str) -> Dict[str, Any]:
+def _find_hdr(headers: List[str], patterns: Tuple[str, ...]) -> Optional[int]:
+    norm = [re.sub(r"[\s\-]+", "_", h.strip().lower()) for h in headers]
+    for pat in patterns:
+        for i, nh in enumerate(norm):
+            if nh == pat or re.search(pat, nh):
+                return i
+    return None
+
+
+def _extract_dict_entries(headers: List[str], rows: List[Tuple[Any, ...]]) -> Tuple[Dict[str, Dict[str, str]], List[List[str]]]:
+    entries: Dict[str, Dict[str, str]] = {}
+    preview_rows: List[List[str]] = [["" if v is None else str(v) for v in r] for r in rows[:25]]
+    name_i = _find_hdr(headers, (r"^column_name$", r"^field_name$", r"^metric_name$", r"^field$", r"^variable$", r"^name$"))
+    unit_i = _find_hdr(headers, (r"^unit$", r"target_unit", r"unit"))
+    desc_i = _find_hdr(headers, (r"^description$", r"^notes?$", r"^meaning$"))
+    if name_i is not None:
+        for r in rows[:200]:
+            if name_i >= len(r) or r[name_i] is None:
+                continue
+            cname = str(r[name_i]).strip()
+            if not cname:
+                continue
+            info: Dict[str, str] = {}
+            if unit_i is not None and unit_i < len(r) and r[unit_i] is not None:
+                uv = str(r[unit_i]).strip()
+                if uv and uv.lower() not in {"unitless", "none", "n/a", "na", "-"}:
+                    info["unit"] = uv
+            if desc_i is not None and desc_i < len(r) and r[desc_i] is not None:
+                dv = str(r[desc_i]).strip()
+                if dv:
+                    info["description"] = dv
+            if info:
+                entries[cname] = info
+    return entries, preview_rows
+
+
+def _inspect_sqlite(db_path: Path, rel: str, sql_queries: List[str], dict_units: Dict[str, Dict[str, str]], ref_previews: List[Dict[str, Any]]) -> Dict[str, Any]:
     tables: List[Dict[str, Any]] = []
     errors: List[str] = []
     try:
         conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
         cur = conn.cursor()
-        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;")
+        q_list = "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;"
+        sql_queries.append(f"-- [{rel}]\n{q_list}")
+        cur.execute(q_list)
         tnames = [r[0] for r in cur.fetchall()]
         for t in tnames:
-            cur.execute(f'PRAGMA table_info("{t}");')
+            qt = _quote_ident(t)
+            q_info = f"PRAGMA table_info({qt});"
+            q_cnt = f"SELECT COUNT(*) FROM {qt};"
+            q_all = f"SELECT * FROM {qt};"
+            sql_queries.extend([q_info, q_cnt, q_all])
+            cur.execute(q_info)
             cols = [row[1] for row in cur.fetchall()]
-            cur.execute(f'SELECT * FROM "{t}";')
+            cur.execute(q_cnt)
+            _ = cur.fetchone()
+            cur.execute(q_all)
             rows = cur.fetchall()
             prof = _profile_rows(cols, rows)
             prof["table_name"] = t
             prof["role"] = _classify_role(t, cols)
+            if prof["role"] == "reference":
+                ents, prev = _extract_dict_entries(cols, rows)
+                dict_units.update(ents)
+                ref_previews.append({"source": f"{rel}::{t}", "headers": cols, "rows": prev})
             tables.append(prof)
         conn.close()
     except Exception as exc:
@@ -220,7 +330,7 @@ def _inspect_sqlite(db_path: Path, rel: str) -> Dict[str, Any]:
     return {"file": rel, "path": str(db_path.resolve()), "sha256": _sha256(db_path), "kind": "sqlite", "tables": tables, "errors": errors}
 
 
-def _inspect_csv(csv_path: Path, rel: str) -> Dict[str, Any]:
+def _inspect_csv(csv_path: Path, rel: str, dict_units: Dict[str, Dict[str, str]], ref_previews: List[Dict[str, Any]]) -> Dict[str, Any]:
     raw = csv_path.read_bytes()
     text = raw.decode("utf-8-sig", errors="replace")
     delim = "\t" if csv_path.suffix.lower() == ".tsv" else ","
@@ -240,10 +350,14 @@ def _inspect_csv(csv_path: Path, rel: str) -> Dict[str, Any]:
     prof["kind"] = "delimited"
     prof["delimiter"] = delim
     prof["role"] = _classify_role(rel, headers)
+    if prof["role"] == "reference":
+        ents, prev = _extract_dict_entries(headers, data_rows)
+        dict_units.update(ents)
+        ref_previews.append({"source": rel, "headers": headers, "rows": prev})
     return prof
 
 
-def _inspect_xlsx(xlsx_path: Path, rel: str) -> Dict[str, Any]:
+def _inspect_xlsx(xlsx_path: Path, rel: str, dict_units: Dict[str, Dict[str, str]], ref_previews: List[Dict[str, Any]]) -> Dict[str, Any]:
     headers, data_rows = read_xlsx_sheet(xlsx_path)
     prof = _profile_rows(headers, data_rows)
     prof["file"] = rel
@@ -251,6 +365,10 @@ def _inspect_xlsx(xlsx_path: Path, rel: str) -> Dict[str, Any]:
     prof["sha256"] = _sha256(xlsx_path)
     prof["kind"] = "xlsx"
     prof["role"] = _classify_role(rel, headers)
+    if prof["role"] == "reference":
+        ents, prev = _extract_dict_entries(headers, data_rows)
+        dict_units.update(ents)
+        ref_previews.append({"source": rel, "headers": headers, "rows": prev})
     return prof
 
 
@@ -291,25 +409,35 @@ def inspect_stats_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     case_data = json.loads(case_path.read_text(encoding="utf-8", errors="replace")) if case_path.is_file() else {}
     task_md = task_path.read_text(encoding="utf-8", errors="replace") if task_path.is_file() else ""
 
+    raw_checksums: Dict[str, str] = {}
     sqlite_sources: List[Dict[str, Any]] = []
     tabular_sources: List[Dict[str, Any]] = []
     doc_sources: List[Dict[str, Any]] = []
+    sql_queries: List[str] = []
+    dict_units: Dict[str, Dict[str, str]] = {}
+    ref_previews: List[Dict[str, Any]] = []
     warnings: List[str] = []
 
     for p in sorted(input_dir.rglob("*")):
-        if not p.is_file() or p.name in {"case.json", "input.json", "task.md"}:
+        if not p.is_file():
             continue
-        rel = str(p.relative_to(input_dir))
+        rel = str(p.relative_to(input_dir)).replace("\\", "/")
+        raw_checksums[rel] = _sha256(p)
+        if p.name in {"case.json", "input.json", "task.md"}:
+            continue
         ext = p.suffix.lower()
         if ext in {".db", ".sqlite", ".sqlite3"}:
-            info = _inspect_sqlite(p, rel)
+            info = _inspect_sqlite(p, rel, sql_queries, dict_units, ref_previews)
             sqlite_sources.append(info)
             warnings.extend(info["errors"])
         elif ext in {".csv", ".tsv"}:
-            tabular_sources.append(_inspect_csv(p, rel))
+            try:
+                tabular_sources.append(_inspect_csv(p, rel, dict_units, ref_previews))
+            except Exception as exc:
+                warnings.append(f"Delimited inspect error for {rel}: {exc}")
         elif ext == ".xlsx":
             try:
-                tabular_sources.append(_inspect_xlsx(p, rel))
+                tabular_sources.append(_inspect_xlsx(p, rel, dict_units, ref_previews))
             except Exception as exc:
                 warnings.append(f"XLSX inspect error for {rel}: {exc}")
         elif ext in {".json", ".md", ".txt", ".yaml", ".yml"}:
@@ -319,8 +447,12 @@ def inspect_stats_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
     profile = {
         "case_id": str(case_data.get("case_id") or case_data.get("id") or ""),
         "input_dir": str(input_dir.resolve()),
+        "raw_checksums": raw_checksums,
         "output_contract_keys": _extract_contract_keys(case_data),
+        "output_contract_schema": _extract_contract_schema(case_data),
         "required_output_files": _extract_required_outputs(case_data, task_md),
+        "dictionary_units": dict_units,
+        "sql_queries": sql_queries,
         "snapshot_parity": parity,
         "sqlite_sources": sqlite_sources,
         "tabular_sources": tabular_sources,
@@ -343,7 +475,7 @@ def inspect_stats_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         f"# Statistical Case Profile (`case_id={profile['case_id']}`)",
         f"- Required `output_contract` keys: `{profile['output_contract_keys']}`",
         f"- Required output files: `{profile['required_output_files']}`",
-        f"- SQLite DBs: `{len(sqlite_sources)}` | Tabular files (CSV/TSV/XLSX): `{len(tabular_sources)}`",
+        f"- SQLite DBs: `{len(sqlite_sources)}` | Tabular files (CSV/TSV/XLSX): `{len(tabular_sources)}` | Dictionary entries: `{len(dict_units)}`",
     ]
     if parity:
         lines.append(
@@ -355,19 +487,32 @@ def inspect_stats_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         for t in db["tables"]:
             lines.append(
                 f"- Table `{t['table_name']}` (role=`{t['role']}`): rows=`{t['row_count']}`, exact_dups=`{t['exact_duplicate_rows']}`, "
-                f"groups={t['categorical_columns']}, numeric={t['numeric_columns'][:10]}"
+                f"ids={t['id_columns']}, groups={t['categorical_columns']}, numeric={t['numeric_columns'][:10]}, units={t['column_units']}"
             )
     for tab in tabular_sources:
         lines.append(
             f"\n## Table: `{tab['file']}` ({tab['kind']}, role=`{tab['role']}`): rows=`{tab['row_count']}`, "
-            f"exact_dups=`{tab['exact_duplicate_rows']}`, groups={tab['categorical_columns']}, numeric={tab['numeric_columns'][:10]}"
+            f"exact_dups=`{tab['exact_duplicate_rows']}`, ids={tab['id_columns']}, groups={tab['categorical_columns']}, numeric={tab['numeric_columns'][:10]}, units={tab['column_units']}"
         )
+    if ref_previews:
+        lines.append("\n## Reference / Dictionary Table Previews (up to 25 rows)")
+        for rp in ref_previews:
+            hdrs = rp["headers"]
+            lines.append(f"\n### `{rp['source']}`")
+            lines.append("| " + " | ".join(hdrs) + " |")
+            lines.append("|" + "|".join(["---"] * len(hdrs)) + "|")
+            for row in rp["rows"]:
+                lines.append("| " + " | ".join(str(row[i] if i < len(row) else "").replace("|", "\\|") for i in range(len(hdrs))) + " |")
+    if warnings:
+        lines.append("\n## Warnings")
+        for w in warnings:
+            lines.append(f"- {w}")
     (out_dir / "stats_digest.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return profile
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Inspect SQLite & CSV/TSV/XLSX sources for statistical analysis (v2).")
+    parser = argparse.ArgumentParser(description="Inspect SQLite & CSV/TSV/XLSX sources for statistical analysis (v3).")
     parser.add_argument("--input-dir", default="/input")
     parser.add_argument("--out-dir", default="/app/work/stats")
     args = parser.parse_args()
@@ -376,6 +521,7 @@ def main() -> int:
         "case_id": prof["case_id"],
         "sqlite_sources": len(prof["sqlite_sources"]),
         "tabular_sources": len(prof["tabular_sources"]),
+        "dictionary_units_count": len(prof["dictionary_units"]),
         "snapshot_parity": prof["snapshot_parity"],
         "warnings": prof["warnings"],
     }, ensure_ascii=False, indent=2))
