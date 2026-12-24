@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 """
-audit_cleaning_output.py — v2 independent mathematical reconciliation, reversibility,
-mojibake, duplicate-free & non-imputation auditor for data-cleaning-qc-pipeline
-(challenge-a0e888fa).
+audit_cleaning_output.py — v3 independent mathematical reconciliation, reversibility,
+mojibake, duplicate-free, finite-JSON, artifact completeness & non-imputation auditor
+for data-cleaning-qc-pipeline (challenge-a0e888fa).
 
 Verifies:
 1. All raw input files still match their pre-cleaning SHA-256 checksums.
-2. Cleaned CSV row count == rows_raw - exact_duplicates_removed - near_duplicates_removed.
-3. Zero residual UTF-8 BOM and zero residual mojibake sequences (clean Unicode allowed).
-4. Zero remaining exact duplicates or canonical primary-key duplicates (unless keep_both_flagged).
-5. Every column's empty/missing count matches cleaning_log.json, data_quality_report.md, and result.json.
-6. Zero unauthorized imputation (MISSING_VALUE, BELOW_LOD, SENTINEL_MISSING, NON_NUMERIC_INVALID,
+2. Required artifacts exist & are non-empty (applied_rules.json, reproduce.sh, etc.).
+3. Cleaned CSV row count == rows_raw - exact_duplicates_removed - near_duplicates_removed.
+4. Zero residual UTF-8 BOM and zero residual mojibake sequences (clean Unicode allowed).
+5. Zero remaining exact duplicates or canonical primary-key duplicates (unless keep_both_flagged).
+6. Every column's empty/missing count matches cleaning_log.json, data_quality_report.md, and result.json.
+7. Zero unauthorized imputation (MISSING_VALUE, BELOW_LOD, SENTINEL_MISSING, NON_NUMERIC_INVALID,
    and QC_OUT_OF_RANGE under flag_and_null).
-7. Every conversion in unit_conversion_map.json is mathematically reversible within 1e-6 relative tolerance.
-8. Harbor output_contract keys & case_id match /input/case.json and result.json summary_metrics match log.
+8. Every conversion in unit_conversion_map.json is mathematically reversible within 1e-6 relative tolerance.
+9. Zero literal NaN/Infinity JSON tokens in result.json and cleaning_log.json.
+10. Harbor output_contract keys & case_id match /input/case.json and result.json summary_metrics match log.
 """
 
 from __future__ import annotations
@@ -42,6 +44,10 @@ def _canon_key(val: str) -> str:
     return re.sub(r"[\s_\-]+", "", val.strip().lower())
 
 
+def _has_nonfinite_json_token(raw_text: str) -> bool:
+    return bool(re.search(r'(?<!")\b(?:NaN|Infinity|-Infinity)\b(?!")', raw_text))
+
+
 def audit_cleaning(
     profile_path: Path,
     cleaned_csv: Path,
@@ -55,8 +61,14 @@ def audit_cleaning(
     warnings: List[str] = []
 
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
-    log = json.loads(log_path.read_text(encoding="utf-8"))
-    res = json.loads(result_path.read_text(encoding="utf-8"))
+    raw_log = log_path.read_text(encoding="utf-8")
+    raw_res = result_path.read_text(encoding="utf-8")
+    if _has_nonfinite_json_token(raw_log):
+        errors.append("cleaning_log.json contains illegal literal NaN/Infinity JSON token.")
+    if _has_nonfinite_json_token(raw_res):
+        errors.append("result.json contains illegal literal NaN/Infinity JSON token.")
+    log = json.loads(raw_log)
+    res = json.loads(raw_res)
     rep_md = report_path.read_text(encoding="utf-8")
 
     # 1. Verify raw inputs untouched
@@ -67,6 +79,13 @@ def audit_cleaning(
             errors.append(f"Raw input file missing after cleaning: {rel}")
         elif _sha256(fp) != orig_hash:
             errors.append(f"Raw input file was mutated during cleaning: {rel}")
+
+    # 1b. Verify required v3 companion artifacts exist & non-empty
+    out_dir = log_path.parent
+    for req_f in ("applied_rules.json", "reproduce.sh"):
+        rf = out_dir / req_f
+        if not rf.is_file() or rf.stat().st_size == 0:
+            errors.append(f"Missing or empty required artifact: {req_f}")
 
     # 2. Read actual cleaned CSV & verify zero residual BOM / mojibake
     if not cleaned_csv.is_file():
@@ -204,6 +223,10 @@ def audit_cleaning(
         if ck not in res:
             errors.append(f"result.json missing output_contract field '{ck}'.")
 
+    low_cf = res.get("low_confidence_fields") or []
+    if low_cf:
+        warnings.append(f"output_contract fields mapped with low-confidence fallback: {low_cf}")
+
     return {
         "passed": len(errors) == 0,
         "actual_rows_cleaned": actual_rows,
@@ -215,7 +238,7 @@ def audit_cleaning(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Audit cleaned data, reversibility, mojibake, non-imputation & reconciliation (v2).")
+    parser = argparse.ArgumentParser(description="Audit cleaned data, reversibility, mojibake, finite JSON & reconciliation (v3).")
     parser.add_argument("--profile", required=True)
     parser.add_argument("--cleaned", required=True)
     parser.add_argument("--log", required=True)

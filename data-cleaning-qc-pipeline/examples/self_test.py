@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency v2 positive & negative self-test for data-cleaning-qc-pipeline."""
+"""Zero-dependency v3 comprehensive positive & negative self-test for data-cleaning-qc-pipeline."""
 from __future__ import annotations
 
 import csv
@@ -21,7 +21,6 @@ def run(args, expect=0):
 
 
 def _make_sparse_xlsx(path: Path) -> None:
-    """Create a minimal valid XLSX with skipped blank cells (A1, B1, C1; row2 has A2 and C2 only)."""
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(
             "[Content_Types].xml",
@@ -81,44 +80,44 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
 
-        # ===== Positive Case A: Wide-format dirty CSV + distractor dictionary + preamble + mojibake + dates + mean±SD =====
+        # ===== Positive Case A: Wide-format dirty CSV + dictionary auto-seeding + inline unit conversion + 100L + ug·L⁻¹ =====
         in_a, work_a, out_a = root / "in_a", root / "work_a", root / "out_a"
         in_a.mkdir(); work_a.mkdir(); out_a.mkdir()
 
-        # Distractor dictionary file (must NOT be chosen as primary data table!)
+        # NO qc_bounds in case.json -> proves data_dictionary.csv auto-seeding works!
         (in_a / "data_dictionary.csv").write_text(
-            "column_name,unit,description,allowed_min,allowed_max\n"
-            "conc,mg/L,Concentration,0,10000\n"
-            "ph,unitless,Acidity,0,14\n",
+            "column_name,unit,description,allowed_min,allowed_max,is_primary_key\n"
+            "sample_id,unitless,Sample identifier,,,true\n"
+            "conc,mg/L,Concentration,0,10000,false\n"
+            "ph,unitless,Acidity,0,14,false\n"
+            "vol,L,Volume,0,1000,false\n",
             encoding="utf-8",
         )
         (in_a / "case.json").write_text(json.dumps({
-            "case_id": "self-test-clean-v2-wide",
-            "primary_keys": ["sample_id"],
+            "case_id": "self-test-clean-v3-wide",
             "workorder": {
-                "numeric_columns": ["conc", "ph", "yield_agg"],
+                "numeric_columns": ["conc", "ph", "strength (MPa)", "vol", "yield_agg"],
                 "date_columns": ["sample_date"],
                 "unit_column": "unit",
                 "value_column": "conc",
                 "target_unit": "mg/L",
-                "qc_bounds": {"ph": {"min": 0.0, "max": 14.0}, "conc": {"min": 0.0, "max": 10000.0}},
                 "keep_policy": "most_complete",
             },
-            "output_contract": {"required_fields": ["case_id", "cleaned_data_path", "summary_metrics", "duplicate_groups", "unit_conversions", "status", "sources", "uncertainty"]},
+            "output_contract": {"required_fields": ["case_id", "cleaned_data_path", "summary_metrics", "duplicate_groups", "unit_conversions", "downstream_readiness", "status", "sources", "uncertainty"]},
         }, ensure_ascii=False), encoding="utf-8")
 
         dirty_csv = (
             "# Exported from legacy instrument v3\n"
-            "sample_id;conc;unit;ph;sample_date;yield_agg\n"
-            "S-001;12.5*;Âµg/mL;7.1;2026/3/5;88.2 Â± 1.4\n"
-            "S-001;12.5*;Âµg/mL;7.1;2026/3/5;88.2 Â± 1.4\n"
-            " s_001 ;12.5;mg/L;7.1;05-Mar-2026;88.2 ± 1.4\n"
-            "S-002;500 ug/L;mg/L;6.8;2026.03.06;90.1 ± 0.9\n"
-            "S-003;<LOD;mg/L;7.0;46087;NA\n"
-            "S-004;-999;mg/L;7.2;20260308;75.0 ± 2.0\n"
-            "S-005;0;mg/L;18.5;2026-03-09;80.0 ± 1.1\n"
-            "S-006;1.2×10^2;mg/L;7.3;2026-03-10;85.0 ± 1.0\n"
-            "S-007;15;mg/L;7.1;2026-03-11;82.0 ± 1.0\n"
+            "sample_id;conc;unit;ph;strength (MPa);vol;sample_date;yield_agg\n"
+            "S-001;12.5*;Âµg/mL;7.1;25300 kPa;100L;2026/3/5;88.2 Â± 1.4\n"
+            "S-001;12.5*;Âµg/mL;7.1;25300 kPa;100L;2026/3/5;88.2 Â± 1.4\n"
+            " s_001 ;12.5;mg/L;7.1;25.3;100;05-Mar-2026;88.2 ± 1.4\n"
+            "S-002;500 ug·L⁻¹;mg/L;6.8;30.0;20;2026.03.06;90.1 ± 0.9\n"
+            "S-003;<LOD;mg/L;7.0;28.5;50;46087;NA\n"
+            "S-004;-999;mg/L;7.2;27.0;60;20260308;75.0 ± 2.0\n"
+            "S-005;0;mg/L;18.5;29.0;40;2026-03-09;80.0 ± 1.1\n"
+            "S-006;1.2×10^2;mg/L;7.3;31.0;30;2026-03-10;85.0 ± 1.0\n"
+            "S-007;15;mg/L;7.1;26.0;45;2026-03-11;82.0 ± 1.0\n"
         )
         (in_a / "raw_table.csv").write_bytes(b"\xef\xbb\xbf" + dirty_csv.encode("utf-8"))
 
@@ -126,6 +125,9 @@ def main() -> int:
         prof_a = json.loads((work_a / "cleaning_profile.json").read_text(encoding="utf-8"))
         assert prof_a["data_tables"] == ["raw_table.csv"], prof_a
         assert prof_a["reference_tables"] == ["data_dictionary.csv"], prof_a
+        assert prof_a["parsed_dictionary"]["ph"]["max"] == 14.0
+        digest_a = (work_a / "cleaning_digest.md").read_text(encoding="utf-8")
+        assert "data_dictionary.csv" in digest_a and "Acidity" in digest_a
 
         run([sys.executable, str(SCRIPTS / "run_cleaning_pipeline.py"), "--profile", str(work_a / "cleaning_profile.json"), "--out-dir", str(out_a)])
         run([
@@ -138,35 +140,49 @@ def main() -> int:
             "--case", str(in_a / "case.json"),
         ], expect=0)
 
+        assert (out_a / "applied_rules.json").is_file() and (out_a / "reproduce.sh").is_file()
         with (out_a / "cleaned_data.csv").open("r", encoding="utf-8", newline="") as f:
             rows_a = list(csv.DictReader(f))
         assert len(rows_a) == 7, f"Expected 7 cleaned rows, got {len(rows_a)}"
         by_id = {r["sample_id"].strip().lower().replace("_", "").replace("-", ""): r for r in rows_a}
         assert by_id["s001"]["conc"] == "12.5" and by_id["s001"]["yield_agg"] == "88.2 ± 1.4"
+        assert by_id["s001"]["strength (MPa)"] == "25.3", f"Expected 25300 kPa -> 25.3 MPa, got {by_id['s001']}"
+        assert by_id["s001"]["vol"] == "100" and "FOOTNOTE_STRIPPED(L)" not in by_id["s001"]["_qc_flags"], by_id["s001"]
         assert by_id["s001"]["sample_date"] == "2026-03-05"
-        assert by_id["s002"]["conc"] == "0.5" and by_id["s002"]["unit"] == "mg/L"
+        assert by_id["s002"]["conc"] == "0.5" and by_id["s002"]["unit"] == "mg/L", by_id["s002"]
         assert by_id["s003"]["conc"] == "" and "BELOW_LOD" in by_id["s003"]["_qc_flags"]
         assert by_id["s004"]["conc"] == "" and "SENTINEL_MISSING" in by_id["s004"]["_qc_flags"]
         assert by_id["s005"]["conc"] == "0" and by_id["s005"]["ph"] == "" and "QC_OUT_OF_RANGE" in by_id["s005"]["_qc_flags"]
         assert by_id["s006"]["conc"] == "120", by_id["s006"]
 
-        # Verify semantic output_contract mapping (not filename strings!)
         res_a = json.loads((out_a / "result.json").read_text(encoding="utf-8"))
         assert isinstance(res_a["duplicate_groups"], list) and len(res_a["duplicate_groups"]) == 2
-        assert isinstance(res_a["unit_conversions"], list) and len(res_a["unit_conversions"]) >= 1
+        assert isinstance(res_a["unit_conversions"], list) and len(res_a["unit_conversions"]) >= 2
+        assert "strength (MPa)" in res_a["downstream_readiness"]
+        rep_a_txt = (out_a / "data_quality_report.md").read_text(encoding="utf-8")
+        assert "Downstream Statistical Readiness" in rep_a_txt and "Unit Conversion Summary" in rep_a_txt
 
-        # ===== Positive Case B: Long-format per-metric + unconvertible mmol/L -> mg/L + sparse XLSX =====
+        # ===== Positive Case B: Long-format case-insensitive rules + PER-METRIC GROUPED outlier detection =====
         in_b, work_b, out_b = root / "in_b", root / "work_b", root / "out_b"
         in_b.mkdir(); work_b.mkdir(); out_b.mkdir()
         (in_b / "long_metrics.csv").write_text(
             "rec_id,metric,value,unit\n"
-            "R1,temp,300,K\n"
-            "R2,conc,500,ng/mL\n"
-            "R3,conc,2.5,mmol/L\n",
+            "R1,Temp,300,K\n"
+            "R2,temp,25,degC\n"
+            "R3,temp,26,degC\n"
+            "R4,temp,27,degC\n"
+            "R5,temp,25.5,degC\n"
+            "R6,pressure,101325,Pa\n"
+            "R7,pressure,101200,Pa\n"
+            "R8,pressure,101400,Pa\n"
+            "R9,pressure,101300,Pa\n"
+            "R10,pressure,999999,Pa\n"
+            "R11,conc,500,ng/mL\n"
+            "R12,conc,2.5,mmol/L\n",
             encoding="utf-8",
         )
         (in_b / "case.json").write_text(json.dumps({
-            "case_id": "self-test-clean-v2-long",
+            "case_id": "self-test-clean-v3-long",
             "primary_keys": ["rec_id"],
             "workorder": {
                 "input_file": "long_metrics.csv",
@@ -176,6 +192,7 @@ def main() -> int:
                 "numeric_columns": ["value"],
                 "per_metric_rules": {
                     "temp": {"target_unit": "degC", "min": -50, "max": 200},
+                    "pressure": {"target_unit": "Pa", "min": 0, "max": 2000000},
                     "conc": {"target_unit": "mg/L", "min": 0, "max": 1000},
                 },
             },
@@ -194,10 +211,13 @@ def main() -> int:
         with (out_b / "cleaned_data.csv").open("r", encoding="utf-8", newline="") as f:
             bmap = {r["rec_id"]: r for r in csv.DictReader(f)}
         assert bmap["R1"]["value"] == "26.85" and bmap["R1"]["unit"] == "degC", bmap["R1"]
-        assert bmap["R2"]["value"] == "0.5" and bmap["R2"]["unit"] == "mg/L", bmap["R2"]
-        assert "AMBIGUOUS_UNIT_NO_MOLAR_MASS" in bmap["R3"]["_qc_flags"], bmap["R3"]
+        assert bmap["R11"]["value"] == "0.5" and bmap["R11"]["unit"] == "mg/L", bmap["R11"]
+        assert "AMBIGUOUS_UNIT_NO_MOLAR_MASS" in bmap["R12"]["_qc_flags"], bmap["R12"]
+        # Grouped outlier verification: R6 (101325) must NOT be outlier; R10 (999999) MUST be outlier!
+        assert "STAT_OUTLIER_REVIEW" not in bmap["R6"]["_qc_flags"], f"False cross-metric outlier on R6: {bmap['R6']}"
+        assert "STAT_OUTLIER_REVIEW" in bmap["R10"]["_qc_flags"], f"Missed true outlier on R10: {bmap['R10']}"
 
-        # Coordinate-accurate sparse XLSX test
+        # ===== Positive Case C: Coordinate-accurate sparse XLSX =====
         in_x, work_x, out_x = root / "in_x", root / "work_x", root / "out_x"
         in_x.mkdir(); work_x.mkdir(); out_x.mkdir()
         _make_sparse_xlsx(in_x / "sparse.xlsx")
@@ -210,25 +230,37 @@ def main() -> int:
         run([sys.executable, str(SCRIPTS / "run_cleaning_pipeline.py"), "--profile", str(work_x / "cleaning_profile.json"), "--out-dir", str(out_x)])
         with (out_x / "cleaned_data.csv").open("r", encoding="utf-8", newline="") as f:
             xmap = {r["sample_id"]: r for r in csv.DictReader(f)}
-        # B2 was skipped in XLSX; conc MUST be "" and ph MUST be "7.4" (NOT shifted left!)
         assert xmap["X-1"]["conc"] == "" and xmap["X-1"]["ph"] == "7.4", xmap["X-1"]
 
+        # ===== Positive Case D: Empty header-only table -> rc=0, status='partial' =====
+        in_em, work_em, out_em = root / "in_em", root / "work_em", root / "out_em"
+        in_em.mkdir(); work_em.mkdir(); out_em.mkdir()
+        (in_em / "empty.csv").write_text("sample_id,conc,ph\n", encoding="utf-8")
+        (in_em / "case.json").write_text(json.dumps({"case_id": "self-test-empty"}), encoding="utf-8")
+        run([sys.executable, str(SCRIPTS / "inspect_cleaning_case.py"), "--input-dir", str(in_em), "--out-dir", str(work_em)])
+        run([sys.executable, str(SCRIPTS / "run_cleaning_pipeline.py"), "--profile", str(work_em / "cleaning_profile.json"), "--out-dir", str(out_em)], expect=0)
+        assert json.loads((out_em / "result.json").read_text(encoding="utf-8"))["status"] == "partial"
+
+        # ===== Positive Case E: --sync-result patch merge =====
+        patch_p = root / "patch.json"
+        patch_p.write_text(json.dumps({"case_id": "HIJACK", "custom_note": "verified-ok"}), encoding="utf-8")
+        run([sys.executable, str(SCRIPTS / "run_cleaning_pipeline.py"), "--out-dir", str(out_a), "--sync-result", str(patch_p)], expect=0)
+        synced = json.loads((out_a / "result.json").read_text(encoding="utf-8"))
+        assert synced["case_id"] == "self-test-clean-v3-wide" and synced["custom_note"] == "verified-ok"
+
         # ===== 4 Negative Guards =====
-        # (a) Tampered report count -> rc=1
         bad_rep = work_a / "bad_report.md"
         bad_rep.write_text((out_a / "data_quality_report.md").read_text(encoding="utf-8").replace("`rows_cleaned`: 7", "`rows_cleaned`: 99"), encoding="utf-8")
         run([sys.executable, str(SCRIPTS / "audit_cleaning_output.py"), "--profile", str(work_a / "cleaning_profile.json"),
              "--cleaned", str(out_a / "cleaned_data.csv"), "--log", str(out_a / "cleaning_log.json"),
              "--report", str(bad_rep), "--result", str(out_a / "result.json")], expect=1)
 
-        # (b) Silently imputed <LOD -> 0 -> rc=1
         bad_csv = work_a / "bad_imputed.csv"
         bad_csv.write_text((out_a / "cleaned_data.csv").read_text(encoding="utf-8").replace("S-003,,mg/L,7", "S-003,0,mg/L,7"), encoding="utf-8")
         run([sys.executable, str(SCRIPTS / "audit_cleaning_output.py"), "--profile", str(work_a / "cleaning_profile.json"),
              "--cleaned", str(bad_csv), "--log", str(out_a / "cleaning_log.json"),
              "--report", str(out_a / "data_quality_report.md"), "--result", str(out_a / "result.json")], expect=1)
 
-        # (c) Tampered non-reversible unit_conversion_map.json -> rc=1
         bad_umap = work_a / "bad_umap.json"
         umap_data = json.loads((out_a / "unit_conversion_map.json").read_text(encoding="utf-8"))
         umap_data["conversions"][0]["after_value"] = 99999.0
@@ -238,14 +270,13 @@ def main() -> int:
              "--report", str(out_a / "data_quality_report.md"), "--result", str(out_a / "result.json"),
              "--unit-map", str(bad_umap)], expect=1)
 
-        # (d) Residual mojibake injected into cleaned CSV -> rc=1
         bad_moji = work_a / "bad_moji.csv"
         bad_moji.write_text((out_a / "cleaned_data.csv").read_text(encoding="utf-8").replace("mg/L", "Âµg/mL", 1), encoding="utf-8")
         run([sys.executable, str(SCRIPTS / "audit_cleaning_output.py"), "--profile", str(work_a / "cleaning_profile.json"),
              "--cleaned", str(bad_moji), "--log", str(out_a / "cleaning_log.json"),
              "--report", str(out_a / "data_quality_report.md"), "--result", str(out_a / "result.json")], expect=1)
 
-    print("ALL DATA-CLEANING-QC-PIPELINE V2 SELF-TESTS PASSED!")
+    print("ALL DATA-CLEANING-QC-PIPELINE V3 SELF-TESTS PASSED!")
     return 0
 
 

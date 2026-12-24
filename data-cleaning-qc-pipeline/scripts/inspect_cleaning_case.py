@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-inspect_cleaning_case.py — v2 profiler for raw tabular inputs, encodings/BOM/delimiters,
-preamble/comment rows, mojibake tokens, coordinate-accurate XLSX sheets, data-vs-reference
-table classification, data dictionaries, per-metric QC rules, and explicit cleaning workorders
-for data-cleaning-qc-pipeline (challenge-a0e888fa).
+inspect_cleaning_case.py — v3 profiler for raw tabular inputs, encodings/BOM/delimiters,
+preamble/comment rows, mojibake tokens, coordinate-accurate XLSX sheets, header units,
+data-vs-reference table classification, structured parsed_dictionary extraction,
+schema-aware output_contract keys, and digest embedding for data-cleaning-qc-pipeline
+(challenge-a0e888fa).
 
 Pure Python 3.8+ stdlib. Never mutates input files; records SHA-256 checksums.
 """
@@ -25,6 +26,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 MOJIBAKE_PATTERNS = ("Âµ", "Î¼", "Â°", "Â±", "Ã—", "Ã", "ï»¿", "âˆ’", "â€“", "â€”", "â‰¤", "â‰¥")
 REF_NAME_RE = re.compile(r"(dict|dictionary|rule|workorder|schema|mapping|codebook|unit_rule|qc_rule|meta)", re.I)
 REF_HEADER_KEYS = {"column_name", "field_name", "field", "variable", "metric_name", "description", "allowed_min", "allowed_max", "target_unit", "rule"}
+UNIT_PAREN_RE = re.compile(r"\(([^()]+)\)")
 
 
 def _sha256(path: Path) -> str:
@@ -50,6 +52,29 @@ def _extract_contract_keys(case_data: Dict[str, Any]) -> List[str]:
         for x in oc:
             keys.add(x["name"] if isinstance(x, dict) and "name" in x else str(x))
     return sorted(keys)
+
+
+def _extract_contract_schema(case_data: Dict[str, Any]) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    oc = case_data.get("output_contract")
+    if isinstance(oc, dict):
+        props = oc.get("properties") or oc.get("fields")
+        if isinstance(props, dict):
+            for k, v in props.items():
+                if isinstance(v, dict) and isinstance(v.get("type"), str):
+                    out[k] = v["type"].lower()
+    return out
+
+
+def _extract_header_units(headers: List[str]) -> Dict[str, str]:
+    hu: Dict[str, str] = {}
+    for h in headers:
+        ms = UNIT_PAREN_RE.findall(str(h))
+        if ms:
+            cand = ms[-1].strip()
+            if cand and cand.lower() not in {"optional", "required", "text", "str", "id"}:
+                hu[h] = cand
+    return hu
 
 
 def _cjk_char_ratio(text: str) -> float:
@@ -84,7 +109,6 @@ def _decode_bytes(raw: bytes) -> Tuple[str, str, bool]:
     except UnicodeDecodeError:
         pass
 
-    # Compare gb18030 vs cp1252 carefully so CP1252 symbols (±, µ, °, –) don't turn into garbled CJK
     cp_text = raw.decode("cp1252", errors="replace")
     cp_sci_symbols = sum(cp_text.count(s) for s in ("±", "µ", "°", "–", "—", "×", "≤", "≥"))
     gb_ok = False
@@ -97,9 +121,7 @@ def _decode_bytes(raw: bytes) -> Tuple[str, str, bool]:
 
     if gb_ok and _bad_ctrl_ratio(gb_text) <= 0.005:
         gb_cjk = _cjk_char_ratio(gb_text)
-        # Prefer GB18030 only when it produces genuine CJK text and lacks isolated CP1252 scientific-symbol signature
         if gb_cjk >= 0.03 and not (cp_sci_symbols >= 1 and gb_cjk < 0.05):
-            # Also reject sequences where GB18030 ate ASCII punctuation/newlines before CJK
             if "\ufffd" not in gb_text and cp_text.count("Â") == 0:
                 return gb_text, "gb18030", False
             if gb_cjk >= 0.08:
@@ -190,7 +212,6 @@ def read_xlsx_sheet(path: Path, sheet_name: Optional[str] = None) -> Tuple[List[
                 row_list = [row_map.get(i, "") for i in range(max_col)]
                 raw_rows.append(row_list)
 
-        # Pad all rows to max_col
         raw_rows = [r + [""] * max(0, max_col - len(r)) for r in raw_rows]
         preamble: List[str] = []
         hdr_pos = 0
@@ -200,7 +221,6 @@ def read_xlsx_sheet(path: Path, sheet_name: Optional[str] = None) -> Tuple[List[
         if hdr_pos >= len(raw_rows):
             return [], [], preamble
         headers = raw_rows[hdr_pos]
-        # Trim trailing fully-empty header columns
         while headers and not str(headers[-1]).strip():
             headers.pop()
         width = len(headers)
@@ -224,6 +244,7 @@ def _read_xlsx_preview(path: Path) -> Dict[str, Any]:
         sheets[sn] = {
             "row_count": len(data_rows),
             "headers": headers,
+            "header_units": _extract_header_units(headers),
             "preamble_lines": preamble,
             "sample_rows": data_rows[:5],
         }
@@ -245,7 +266,6 @@ def _profile_delimited(path: Path) -> Dict[str, Any]:
     text, enc, has_bom = _decode_bytes(raw)
     all_lines = text.splitlines()
 
-    # Detect leading # comment or single-column banner lines
     preamble_lines: List[str] = []
     data_start_idx = 0
     while data_start_idx < len(all_lines):
@@ -260,7 +280,6 @@ def _profile_delimited(path: Path) -> Dict[str, Any]:
         break
 
     delim = _detect_delimiter(all_lines[data_start_idx:], path.suffix.lower())
-    # Skip single-column title banner before real multi-column header
     while data_start_idx + 1 < len(all_lines):
         cur_ln = all_lines[data_start_idx]
         nxt_ln = all_lines[data_start_idx + 1]
@@ -285,10 +304,109 @@ def _profile_delimited(path: Path) -> Dict[str, Any]:
         "preamble_lines": preamble_lines,
         "mojibake_markers": mojibake_hits,
         "headers": headers,
+        "header_units": _extract_header_units(headers),
         "row_count": len(data_rows),
         "ragged_row_numbers": ragged_rows[:25],
         "sample_rows": data_rows[:5],
     }
+
+
+def _find_hdr(headers: List[str], patterns: Tuple[str, ...]) -> Optional[int]:
+    norm = [re.sub(r"[\s\-]+", "_", h.strip().lower()) for h in headers]
+    for pat in patterns:
+        for i, nh in enumerate(norm):
+            if nh == pat or re.search(pat, nh):
+                return i
+    return None
+
+
+def _parse_float_opt(s: str) -> Optional[float]:
+    t = s.strip()
+    if not t:
+        return None
+    try:
+        v = float(t)
+        return v
+    except ValueError:
+        return None
+
+
+def _parse_reference_table_rows(tf: Dict[str, Any]) -> Tuple[List[str], List[List[str]]]:
+    p = Path(tf["path"])
+    if tf.get("format") == "xlsx":
+        sheets = tf.get("sheets") or {}
+        if not sheets:
+            return [], []
+        first_sn = next(iter(sheets.keys()))
+        hdrs, rows, _ = read_xlsx_sheet(p, first_sn)
+        return hdrs, rows[:200]
+    raw = p.read_bytes()
+    enc = tf.get("encoding", "utf-8-sig")
+    text = raw.decode(enc, errors="replace")
+    all_lines = text.splitlines()
+    start_idx = int(tf.get("header_row_index") or 0)
+    delim = tf.get("delimiter", ",")
+    parsed = [r for r in csv.reader(io.StringIO("\n".join(all_lines[start_idx:])), delimiter=delim) if any(c.strip() for c in r)]
+    if not parsed:
+        return [], []
+    return parsed[0], parsed[1:201]
+
+
+def _build_parsed_dictionary(tabular_files: List[Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
+    parsed_dict: Dict[str, Dict[str, Any]] = {}
+    ref_previews: List[Dict[str, Any]] = []
+    for tf in tabular_files:
+        if tf.get("role") != "reference":
+            continue
+        try:
+            hdrs, rows = _parse_reference_table_rows(tf)
+        except Exception:
+            continue
+        if not hdrs:
+            continue
+        ref_previews.append({"file": tf["file"], "headers": hdrs, "rows": rows[:30]})
+        name_i = _find_hdr(hdrs, (r"^column_name$", r"^field_name$", r"^metric_name$", r"^field$", r"^variable$", r"^metric$", r"^name$"))
+        if name_i is None:
+            continue
+        unit_i = _find_hdr(hdrs, (r"^target_unit$", r"^canonical_unit$", r"^unit$", r"unit"))
+        min_i = _find_hdr(hdrs, (r"^allowed_min$", r"^min_value$", r"^min$", r"^lower$"))
+        max_i = _find_hdr(hdrs, (r"^allowed_max$", r"^max_value$", r"^max$", r"^upper$"))
+        pk_i = _find_hdr(hdrs, (r"^primary_key$", r"^is_key$", r"^is_primary_key$", r"^key$"))
+        desc_i = _find_hdr(hdrs, (r"^description$", r"^notes?$", r"^meaning$"))
+        sent_i = _find_hdr(hdrs, (r"sentinel", r"missing_code"))
+
+        for r in rows:
+            if name_i >= len(r):
+                continue
+            cname = r[name_i].strip()
+            if not cname:
+                continue
+            entry: Dict[str, Any] = {}
+            if unit_i is not None and unit_i < len(r) and r[unit_i].strip():
+                uval = r[unit_i].strip()
+                if uval.lower() not in {"unitless", "none", "n/a", "na", "-"}:
+                    entry["unit"] = uval
+            if min_i is not None and min_i < len(r):
+                mv = _parse_float_opt(r[min_i])
+                if mv is not None:
+                    entry["min"] = mv
+            if max_i is not None and max_i < len(r):
+                xv = _parse_float_opt(r[max_i])
+                if xv is not None:
+                    entry["max"] = xv
+            if desc_i is not None and desc_i < len(r) and r[desc_i].strip():
+                entry["description"] = r[desc_i].strip()
+            if pk_i is not None and pk_i < len(r):
+                pv = r[pk_i].strip().lower()
+                if pv in {"true", "yes", "1", "y", "pk", "primary_key"}:
+                    entry["is_primary_key"] = True
+            if sent_i is not None and sent_i < len(r) and r[sent_i].strip():
+                svs = [x.strip() for x in re.split(r"[;,|]", r[sent_i]) if x.strip()]
+                if svs:
+                    entry["sentinel_values"] = svs
+            if entry:
+                parsed_dict[cname] = {**parsed_dict.get(cname, {}), **entry}
+    return parsed_dict, ref_previews
 
 
 def _extract_required_outputs(case_data: Dict[str, Any], task_md: str) -> List[str]:
@@ -322,19 +440,23 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
             continue
         ext = p.suffix.lower()
         if ext in {".csv", ".tsv"}:
-            prof = _profile_delimited(p)
-            prof["file"] = rel
-            prof["path"] = str(p.resolve())
-            prof["sha256"] = raw_checksums[rel]
-            prof["format"] = ext.lstrip(".")
-            prof["role"] = _classify_table_role(rel, prof["headers"])
-            tabular_files.append(prof)
-            if prof["row_count"] == 0:
-                warnings.append(f"Tabular file {rel} has 0 data rows.")
+            try:
+                prof = _profile_delimited(p)
+                prof["file"] = rel
+                prof["path"] = str(p.resolve())
+                prof["sha256"] = raw_checksums[rel]
+                prof["format"] = ext.lstrip(".")
+                prof["role"] = _classify_table_role(rel, prof["headers"])
+                tabular_files.append(prof)
+                if prof["row_count"] == 0:
+                    warnings.append(f"Tabular file {rel} has 0 data rows.")
+            except Exception as exc:
+                warnings.append(f"Failed to inspect delimited file {rel}: {exc}")
         elif ext == ".xlsx":
             try:
                 sheets = _read_xlsx_preview(p)
                 first_headers = next((v["headers"] for v in sheets.values()), [])
+                first_units = next((v["header_units"] for v in sheets.values()), {})
                 role = _classify_table_role(rel, first_headers)
                 tabular_files.append({
                     "file": rel,
@@ -342,6 +464,7 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
                     "sha256": raw_checksums[rel],
                     "format": "xlsx",
                     "role": role,
+                    "header_units": first_units,
                     "sheets": sheets,
                 })
             except Exception as exc:
@@ -362,21 +485,25 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
 
     data_tables = [t["file"] for t in tabular_files if t.get("role") == "data"]
     ref_tables = [t["file"] for t in tabular_files if t.get("role") == "reference"]
+    parsed_dictionary, ref_previews = _build_parsed_dictionary(tabular_files)
 
     profile = {
         "case_id": str(case_data.get("case_id") or case_data.get("id") or ""),
         "input_dir": str(input_dir.resolve()),
         "output_contract_keys": _extract_contract_keys(case_data),
+        "output_contract_schema": _extract_contract_schema(case_data),
         "required_output_files": _extract_required_outputs(case_data, task_md),
         "raw_checksums": raw_checksums,
         "data_tables": data_tables,
         "reference_tables": ref_tables,
+        "parsed_dictionary": parsed_dictionary,
         "tabular_files": tabular_files,
         "rule_docs": rule_docs,
         "case_metadata": {
             k: v for k, v in case_data.items()
             if k in {
                 "case_id", "title", "description", "primary_keys", "key_columns",
+                "id_columns", "dedup_keys", "unique_key", "unique_keys",
                 "dictionary", "data_dictionary", "unit_rules", "qc_rules",
                 "workorder", "cleaning_workorder", "sentinel_values", "keep_policy",
                 "metric_column", "per_metric_rules", "date_columns", "input_file", "input_files",
@@ -392,21 +519,36 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
         f"- Required `output_contract` keys: `{profile['output_contract_keys']}`",
         f"- Required output files: `{profile['required_output_files']}`",
         f"- Data tables: `{data_tables}` | Reference tables: `{ref_tables}`",
+        f"- Auto-parsed dictionary entries: `{len(parsed_dictionary)}`",
         f"- Raw files hashed: `{len(raw_checksums)}`",
         "\n## Tabular Files",
     ]
     for tf in tabular_files:
         if tf.get("format") == "xlsx":
-            digest_lines.append(f"- `{tf['file']}` (xlsx, role=`{tf['role']}`): sheets={list(tf['sheets'].keys())}")
+            digest_lines.append(f"- `{tf['file']}` (xlsx, role=`{tf['role']}`): sheets={list(tf['sheets'].keys())}, header_units={tf.get('header_units', {})}")
         else:
             digest_lines.append(
                 f"- `{tf['file']}` (role=`{tf['role']}`): enc=`{tf['encoding']}`, bom=`{tf['has_utf8_bom']}`, "
                 f"delim=`{tf['delimiter']}`, preamble={len(tf.get('preamble_lines') or [])}, "
-                f"rows=`{tf['row_count']}`, mojibake=`{tf['mojibake_markers']}`, headers={tf['headers'][:12]}"
+                f"rows=`{tf['row_count']}`, mojibake=`{tf['mojibake_markers']}`, headers={tf['headers'][:12]}, header_units={tf.get('header_units', {})}"
             )
-    digest_lines.append("\n## Dictionary / Rule / Workorder Files")
+    if ref_previews:
+        digest_lines.append("\n## Reference Tables (Embedded up to 30 rows)")
+        for rp in ref_previews:
+            digest_lines.append(f"\n### `{rp['file']}`")
+            hdrs = rp["headers"]
+            digest_lines.append("| " + " | ".join(hdrs) + " |")
+            digest_lines.append("|" + "|".join(["---"] * len(hdrs)) + "|")
+            for row in rp["rows"]:
+                padded = [str(row[i] if i < len(row) else "").replace("|", "\\|") for i in range(len(hdrs))]
+                digest_lines.append("| " + " | ".join(padded) + " |")
+    digest_lines.append("\n## Dictionary / Rule / Workorder Docs")
     for rd in rule_docs:
-        digest_lines.append(f"- `{rd['file']}` ({rd['kind']})")
+        digest_lines.append(f"### `{rd['file']}` ({rd['kind']})")
+        if rd.get("kind") == "json" and "data" in rd:
+            digest_lines.append("```json\n" + json.dumps(rd["data"], ensure_ascii=False, indent=2)[:2500] + "\n```")
+        elif rd.get("excerpt"):
+            digest_lines.append("```\n" + rd["excerpt"][:2500] + "\n```")
     if warnings:
         digest_lines.append("\n## Warnings")
         for w in warnings:
@@ -416,7 +558,7 @@ def inspect_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Inspect scientific cleaning case, encoding, dictionary & workorder.")
+    parser = argparse.ArgumentParser(description="Inspect scientific cleaning case, encoding, dictionary & workorder (v3).")
     parser.add_argument("--input-dir", default="/input")
     parser.add_argument("--out-dir", default="/app/work/clean")
     args = parser.parse_args()
@@ -425,6 +567,7 @@ def main() -> int:
         "case_id": prof["case_id"],
         "data_tables": prof["data_tables"],
         "reference_tables": prof["reference_tables"],
+        "parsed_dictionary_count": len(prof["parsed_dictionary"]),
         "rule_docs": len(prof["rule_docs"]),
         "warnings": prof["warnings"],
     }, ensure_ascii=False, indent=2))

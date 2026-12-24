@@ -1,20 +1,14 @@
-# data-cleaning-qc-pipeline
+# data-cleaning-qc-pipeline (v3)
 
-Auditable, deterministic scientific data cleaning and quality-control Skill (`challenge-a0e888fa`, v2). Pure Python 3.8+ stdlib — zero external dependencies.
+Fast-start, deterministic, zero-dependency scientific data cleaning and QC pipeline (`challenge-a0e888fa`) supporting `.csv`, `.tsv`, and coordinate-accurate sparse `.xlsx` tables with automatic dictionary rule seeding, exact `Decimal` SI conversions (including negative-exponent notation), per-metric grouped outlier diagnostics, and 100% finite-JSON numeric reconciliation.
 
 ## Key Capabilities
-- Accurate encoding detection (`utf-8-sig`/`utf-8`/`utf-16`/`cp1252` vs `gb18030`), preamble/comment skipping, mojibake repair, and data-vs-reference table separation.
-- Coordinate-accurate `.xlsx` reading + multi-table `.csv`/`.tsv`/`.xlsx` concatenation with `_source_file` provenance.
-- Strict separation of true `0`, preserved `mean ± SD` aggregates, missing, `<LOD`/`ND`/`BDL`, sentinels (`-999`/`-9999`), non-numeric invalid, and QC bounds violations — zero silent imputation.
-- Exact `Decimal` SI dimensional unit conversion (wide & long-format `per_metric_rules`), ISO-8601 date normalization, and advisory Tukey IQR / MAD outlier flags.
-- Independent reconciliation & reversibility audit (`audit_cleaning_output.py`).
+- **Smart Inspection & Dictionary Auto-Seeding**: Scores `utf-8-sig`/`utf-8`/`utf-16`/`cp1252` vs `gb18030`, separates `data_tables` from `reference_tables`, auto-parses dictionary rules and header units (`strength (MPa)`), and embeds previews directly in `cleaning_digest.md`.
+- **Safe Inline & SI Negative-Exponent Conversions**: Converts wide-table inline units (`25300 kPa -> 25.3 MPa`, `500 ug·L⁻¹ -> 0.5 mg/L`) without silent scaling bugs, protects single-letter units (`100L`, `25C`, `50W`) from footnote stripping, and refuses cross-dimension guesses (`mmol/L -> mg/L`) without molar mass.
+- **Per-Metric Outliers & Zero Silent Imputation**: Partitions long-format rows by `metric_column` for Tukey IQR + MAD Z-score advisory review; preserves `mean ± SD`, true `0`, missing, `<LOD`, and sentinel codes cleanly.
+- **Structured Audit Trail**: Emits `cleaned_data.csv`, `applied_rules.json`, `cleaning_log.json` (with `downstream_readiness`), `unit_conversion_map.json`, 8-table `data_quality_report.md`, `reproduce.sh`, and strictly finite `result.json` (plus `--sync-result`).
 
-## Layout
-- `SKILL.md` — Workflow, guardrails, and `workorder_rules.json` schema
-- `SUBMISSION.md` — Competition submission statement (`好任务` / `好作品` / `好效果`)
-- `GITHUB_URL.txt` — Public GitHub link
-- `references/cleaning-workorder-rules.md` — Taxonomy & SI dimensional conversion guide
-- `scripts/inspect_cleaning_case.py` — Input/encoding/table-role profiler & XLSX reader
-- `scripts/run_cleaning_pipeline.py` — Workorder-driven cleaning & QC report engine
-- `scripts/audit_cleaning_output.py` — Independent SHA-256, reversibility, mojibake & reconciliation auditor
-- `examples/self_test.py` — Zero-dependency positive (wide CSV + long CSV + XLSX) & 4 negative guard tests
+## Quick Self-Test
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 examples/self_test.py
+```
