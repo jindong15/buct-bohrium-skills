@@ -522,6 +522,226 @@ def _write_minimal_ooxml_pptx(slides: List[Dict[str, Any]], theme_fonts: Dict[st
     return "stdlib_ooxml"
 
 
+def _rgb_tuple(hx: str) -> Tuple[int, int, int]:
+    return _hex_to_rgb(hx)
+
+
+def _add_kpi_strip(
+    sl: Any,
+    kpis: List[Dict[str, Any]],
+    bx: int,
+    by: int,
+    bw: int,
+    bh: int,
+    major_lat: str,
+    major_ea: str,
+    minor_lat: str,
+    minor_ea: str,
+    accent_hex: str,
+    body_fg: str,
+    muted_fg: str,
+) -> None:
+    """Render 2-4 crisp rounded KPI cards with accent top bar and anchor caption."""
+    from pptx.dml.color import RGBColor  # type: ignore
+    from pptx.enum.shapes import MSO_SHAPE  # type: ignore
+    from pptx.enum.text import PP_ALIGN  # type: ignore
+    from pptx.util import Emu, Pt  # type: ignore
+
+    cards = [k for k in kpis if isinstance(k, dict)][:4]
+    if not cards:
+        return
+    n = len(cards)
+    gap = int(bw * 0.025)
+    cw = int((bw - gap * (n - 1)) / n)
+    ar, ag, ab = _rgb_tuple(accent_hex)
+    for i, card in enumerate(cards):
+        cx = bx + i * (cw + gap)
+        box = sl.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Emu(cx), Emu(by), Emu(cw), Emu(bh))
+        box.name = f"KPICard_{i+1}"
+        box.fill.solid()
+        box.fill.fore_color.rgb = RGBColor(246, 248, 252)
+        box.line.color.rgb = RGBColor(218, 224, 233)
+        box.line.width = Pt(0.75)
+
+        bar = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, Emu(cx), Emu(by), Emu(cw), Emu(int(bh * 0.07)))
+        bar.name = f"KPIBar_{i+1}"
+        bar.fill.solid()
+        bar.fill.fore_color.rgb = RGBColor(ar, ag, ab)
+        bar.line.fill.background()
+
+        tf = box.text_frame
+        tf.word_wrap = True
+        tf.clear()
+        p_val = tf.paragraphs[0]
+        p_val.alignment = PP_ALIGN.CENTER
+        r_val = p_val.add_run()
+        r_val.text = str(card.get("value") or "")
+        r_val.font.name = major_lat
+        r_val.font.size = Pt(24)
+        r_val.font.bold = True
+        r_val.font.color.rgb = RGBColor(ar, ag, ab)
+        _set_run_ea_font(r_val._r, major_ea)
+
+        p_lbl = tf.add_paragraph()
+        p_lbl.alignment = PP_ALIGN.CENTER
+        r_lbl = p_lbl.add_run()
+        r_lbl.text = str(card.get("label") or "")
+        r_lbl.font.name = minor_lat
+        r_lbl.font.size = Pt(13)
+        r_lbl.font.bold = True
+        r_lbl.font.color.rgb = RGBColor(*_rgb_tuple(body_fg))
+        _set_run_ea_font(r_lbl._r, minor_ea)
+
+        if card.get("anchor"):
+            p_anc = tf.add_paragraph()
+            p_anc.alignment = PP_ALIGN.CENTER
+            r_anc = p_anc.add_run()
+            r_anc.text = str(card.get("anchor"))
+            r_anc.font.name = minor_lat
+            r_anc.font.size = Pt(12)
+            r_anc.font.color.rgb = RGBColor(*_rgb_tuple(muted_fg))
+            _set_run_ea_font(r_anc._r, minor_ea)
+
+
+def _add_two_column_cards(
+    sl: Any,
+    left_title: str,
+    left_bullets: List[str],
+    right_title: str,
+    right_bullets: List[str],
+    bx: int,
+    by: int,
+    bw: int,
+    bh: int,
+    major_lat: str,
+    major_ea: str,
+    minor_lat: str,
+    minor_ea: str,
+    accent1_hex: str,
+    accent2_hex: str,
+    body_fg: str,
+) -> List[str]:
+    """Symmetric side-by-side comparison cards with accent headers."""
+    from pptx.dml.color import RGBColor  # type: ignore
+    from pptx.enum.shapes import MSO_SHAPE  # type: ignore
+    from pptx.util import Emu, Pt  # type: ignore
+
+    warns: List[str] = []
+    gap = int(bw * 0.035)
+    cw = int((bw - gap) / 2)
+    bar_h = int(bh * 0.018)
+    hdr_h = int(bh * 0.13)
+    specs = (
+        ("LeftCard", bx, left_title, left_bullets, accent1_hex),
+        ("RightCard", bx + cw + gap, right_title, right_bullets, accent2_hex),
+    )
+    for cname, cx, ctitle, cbullets, chex in specs:
+        bg = sl.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Emu(cx), Emu(by), Emu(cw), Emu(bh))
+        bg.name = cname
+        bg.fill.solid()
+        bg.fill.fore_color.rgb = RGBColor(248, 250, 253)
+        bg.line.color.rgb = RGBColor(218, 224, 233)
+        bg.line.width = Pt(0.75)
+
+        bar = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, Emu(cx), Emu(by), Emu(cw), Emu(max(bar_h, 36000)))
+        bar.name = f"{cname}_Bar"
+        bar.fill.solid()
+        bar.fill.fore_color.rgb = RGBColor(*_rgb_tuple(chex))
+        bar.line.fill.background()
+
+        if ctitle:
+            tb_h = sl.shapes.add_textbox(Emu(cx + int(cw * 0.05)), Emu(by + int(bh * 0.04)), Emu(int(cw * 0.90)), Emu(hdr_h))
+            tb_h.name = f"{cname}_Header"
+            _style_text_frame(tb_h.text_frame, [ctitle], major_lat, major_ea, 16.0, chex, bold=True, space_after_pt=2.0)
+
+        body_top = by + (hdr_h + int(bh * 0.05) if ctitle else int(bh * 0.05))
+        body_h = max(int(bh * 0.5), (by + bh) - body_top - int(bh * 0.04))
+        tb_b = sl.shapes.add_textbox(Emu(cx + int(cw * 0.05)), Emu(body_top), Emu(int(cw * 0.90)), Emu(body_h))
+        tb_b.name = f"{cname}_Body"
+        w_msg = _populate_text_box(
+            tb_b, cbullets, cx + int(cw * 0.05), body_top, int(cw * 0.90), body_h,
+            minor_lat, minor_ea, 14.5, body_fg, move_box=True,
+        )
+        if w_msg:
+            warns.append(f"{cname}: {w_msg}")
+    return warns
+
+
+def _add_academic_three_line_table(
+    sl: Any,
+    table_spec: Dict[str, Any],
+    vx: int,
+    vy: int,
+    vw: int,
+    vh: int,
+    minor_lat: str,
+    minor_ea: str,
+    theme_colors: Dict[str, str],
+    body_fg: str,
+    sh: int,
+) -> None:
+    """Publication three-line native table (a:tbl) with header tint, zebra rows & numeric right-align."""
+    from pptx.dml.color import RGBColor  # type: ignore
+    from pptx.enum.text import PP_ALIGN  # type: ignore
+    from pptx.oxml.xmlchemy import OxmlElement  # type: ignore
+    from pptx.util import Emu, Pt  # type: ignore
+
+    headers = [str(h) for h in (table_spec.get("headers") or [])]
+    rows = [[str(c) for c in r] for r in (table_spec.get("rows") or []) if isinstance(r, (list, tuple))]
+    if not headers:
+        return
+    cap = str(table_spec.get("caption") or "").strip()
+    cap_h = int(sh * 0.055) if cap else 0
+    th = max(int(sh * 0.18), vh - cap_h - int(sh * 0.015))
+    nrows = len(rows) + 1
+    ncols = len(headers)
+    gf = sl.shapes.add_table(nrows, ncols, Emu(vx), Emu(vy), Emu(vw), Emu(th))
+    tbl = gf.table
+    accent = theme_colors.get("accent1") or "#1E3A5F"
+    hdr_fg = _pick_contrast_color(accent, "#FFFFFF", min_ratio=4.5)
+
+    def _set_cell_borders(cell: Any, top: Optional[str] = None, bottom: Optional[str] = None, width_emu: int = 12700) -> None:
+        tcPr = cell._tc.get_or_add_tcPr()
+        for side, col in (("lnL", None), ("lnR", None), ("lnT", top), ("lnB", bottom)):
+            for old in list(tcPr.findall(f"{{http://schemas.openxmlformats.org/drawingml/2006/main}}{side}")):
+                tcPr.remove(old)
+            ln = OxmlElement(f"a:{side}")
+            ln.set("w", str(width_emu))
+            if col is None:
+                ln.append(OxmlElement("a:noFill"))
+            else:
+                sf = OxmlElement("a:solidFill")
+                sc = OxmlElement("a:srgbClr")
+                sc.set("val", col.lstrip("#").upper())
+                sf.append(sc)
+                ln.append(sf)
+            tcPr.append(ln)
+
+    num_re = re.compile(r"^[-+]?\d+(?:\.\d+)?(?:\s*(?:±|\+/-)\s*\d+(?:\.\d+)?)?\s*[%x×]?$")
+    for ci, htext in enumerate(headers):
+        cell = tbl.cell(0, ci)
+        cell.fill.solid()
+        cell.fill.fore_color.rgb = RGBColor(*_rgb_tuple(accent))
+        _set_cell_borders(cell, top=accent, bottom=accent, width_emu=19050)
+        _style_text_frame(cell.text_frame, [htext], minor_lat, minor_ea, 12.5, hdr_fg, bold=True, space_after_pt=0.0)
+        cell.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+    for ri, rdata in enumerate(rows, 1):
+        is_last = (ri == len(rows))
+        for ci in range(ncols):
+            val = rdata[ci] if ci < len(rdata) else ""
+            cell = tbl.cell(ri, ci)
+            cell.fill.solid()
+            cell.fill.fore_color.rgb = RGBColor(246, 248, 252) if ri % 2 == 0 else RGBColor(255, 255, 255)
+            _set_cell_borders(cell, top=None, bottom=("#1E293B" if is_last else None), width_emu=19050 if is_last else 6350)
+            _style_text_frame(cell.text_frame, [val], minor_lat, minor_ea, 12.0, body_fg, space_after_pt=0.0)
+            if ci > 0 and num_re.match(val.strip()):
+                cell.text_frame.paragraphs[0].alignment = PP_ALIGN.RIGHT
+    if cap:
+        cb = sl.shapes.add_textbox(Emu(vx), Emu(vy + th + int(sh * 0.01)), Emu(vw), Emu(cap_h))
+        cb.name = "TableCaption"
+        _style_text_frame(cb.text_frame, [cap], minor_lat, minor_ea, 12.0, "#475569", space_after_pt=0.0)
+
+
 def _build_pptx(
     slides: List[Dict[str, Any]],
     out_pptx: Path,
@@ -665,8 +885,63 @@ def _build_pptx(
 
                 has_right_visual = bool(valid_figs or table_spec)
                 has_two_text_cols = bool(left_bullets and right_bullets)
+                layout_style = str(s.get("layout_style") or "").strip().lower()
+                kpis = s.get("kpis") if isinstance(s.get("kpis"), list) else []
+                accent1 = theme_colors.get("accent1") or "#0072B2"
+                accent2 = theme_colors.get("accent2") or "#D55E00"
 
-                if has_two_text_cols:
+                if layout_style == "kpi_strip" and kpis:
+                    kpi_h = int(default_bh * 0.30)
+                    _add_kpi_strip(sl, kpis, default_bx, default_by, default_bw, kpi_h, major_lat, major_ea, minor_lat, minor_ea, accent1, body_fg, muted_fg)
+                    if left_bullets:
+                        by2 = default_by + kpi_h + int(sh * 0.04)
+                        bh2 = max(int(sh * 0.25), default_bh - kpi_h - int(sh * 0.04))
+                        tb2 = sl.shapes.add_textbox(Emu(default_bx), Emu(by2), Emu(default_bw), Emu(bh2))
+                        tb2.name = "KPIBullets"
+                        wk = _populate_text_box(tb2, left_bullets, default_bx, by2, default_bw, bh2, minor_lat, minor_ea, 15.0, body_fg, move_box=True)
+                        if wk:
+                            build_warnings.append(f"Slide {slide_no} kpi_bullets: {wk}")
+
+                elif layout_style == "two_column_cards" and has_two_text_cols:
+                    cwarns = _add_two_column_cards(
+                        sl,
+                        str(s.get("left_title") or ""),
+                        left_bullets,
+                        str(s.get("right_title") or ""),
+                        right_bullets,
+                        default_bx, default_by, default_bw, default_bh,
+                        major_lat, major_ea, minor_lat, minor_ea,
+                        accent1, accent2, body_fg,
+                    )
+                    build_warnings.extend(f"Slide {slide_no} {w}" for w in cwarns)
+
+                elif layout_style == "academic_table" and table_spec:
+                    if left_bullets:
+                        tbl_h = int(default_bh * 0.62)
+                        _add_academic_three_line_table(sl, table_spec, default_bx, default_by, default_bw, tbl_h, minor_lat, minor_ea, theme_colors, body_fg, sh)
+                        by2 = default_by + tbl_h + int(sh * 0.03)
+                        bh2 = max(int(sh * 0.16), default_bh - tbl_h - int(sh * 0.03))
+                        tb2 = sl.shapes.add_textbox(Emu(default_bx), Emu(by2), Emu(default_bw), Emu(bh2))
+                        tb2.name = "TableTakeaways"
+                        wt = _populate_text_box(tb2, left_bullets, default_bx, by2, default_bw, bh2, minor_lat, minor_ea, 14.0, body_fg, move_box=True)
+                        if wt:
+                            build_warnings.append(f"Slide {slide_no} table_takeaways: {wt}")
+                    else:
+                        _add_academic_three_line_table(sl, table_spec, default_bx, default_by, default_bw, default_bh, minor_lat, minor_ea, theme_colors, body_fg, sh)
+
+                elif layout_style == "figure_evidence" and valid_figs and left_bullets:
+                    # 58% figure left / 40% takeaways right golden split
+                    fw = int(default_bw * 0.57)
+                    tx = default_bx + fw + int(default_bw * 0.03)
+                    tw = default_bw - fw - int(default_bw * 0.03)
+                    _embed_figures_in_box(sl, valid_figs, default_bx, default_by, fw, default_bh, minor_lat, minor_ea, muted_fg, sh)
+                    tb_r = sl.shapes.add_textbox(Emu(tx), Emu(default_by), Emu(tw), Emu(default_bh))
+                    tb_r.name = "FigureTakeaways"
+                    wf = _populate_text_box(tb_r, left_bullets, tx, default_by, tw, default_bh, minor_lat, minor_ea, 15.0, body_fg, move_box=True)
+                    if wf:
+                        build_warnings.append(f"Slide {slide_no} figure_evidence: {wf}")
+
+                elif has_two_text_cols:
                     if len(content_phs) >= 2:
                         p_l, p_r = content_phs[0], content_phs[1]
                         used_ph_elements.update([p_l._element, p_r._element])
@@ -1084,14 +1359,38 @@ def _try_render_preview(pptx_path: Path, expected_slides: int) -> Dict[str, Any]
             pass
 
     blank_pages: List[str] = []
+    contact_sheet_path: Optional[str] = None
     if png_pages and importlib.util.find_spec("PIL") is not None:
         try:
-            from PIL import Image  # type: ignore
+            from PIL import Image, ImageDraw  # type: ignore
 
+            tiles = []
             for p_str in png_pages:
-                extrema = Image.open(p_str).convert("L").getextrema()
+                im_p = Image.open(p_str).convert("RGB")
+                extrema = im_p.convert("L").getextrema()
                 if extrema and (extrema[1] - extrema[0]) < 8:
                     blank_pages.append(Path(p_str).name)
+                th = im_p.copy()
+                th.thumbnail((360, 220))
+                tiles.append((Path(p_str).name, th))
+            if tiles:
+                cols = 3 if len(tiles) >= 3 else len(tiles)
+                rows_n = (len(tiles) + cols - 1) // cols
+                tw = max(t.width for _, t in tiles)
+                th_h = max(t.height for _, t in tiles)
+                cs_dir = pptx_path.parent.parent / "work" / "ppt"
+                cs_dir.mkdir(parents=True, exist_ok=True)
+                cs_path = cs_dir / "deck_contact_sheet.png"
+                sheet = Image.new("RGB", (cols * (tw + 16) + 16, rows_n * (th_h + 30) + 16), (241, 245, 249))
+                dr = ImageDraw.Draw(sheet)
+                for idx_t, (nm, tile) in enumerate(tiles):
+                    r_i, c_i = divmod(idx_t, cols)
+                    x0 = 16 + c_i * (tw + 16)
+                    y0 = 16 + r_i * (th_h + 30)
+                    sheet.paste(tile, (x0, y0 + 18))
+                    dr.text((x0, y0 + 2), nm, fill=(30, 41, 59))
+                sheet.save(cs_path)
+                contact_sheet_path = str(cs_path)
         except Exception:
             pass
 
@@ -1103,6 +1402,7 @@ def _try_render_preview(pptx_path: Path, expected_slides: int) -> Dict[str, Any]
         "png_pages": png_pages,
         "pdf_fonts": sorted(pdf_fonts),
         "blank_pages": blank_pages,
+        "contact_sheet": contact_sheet_path,
     }
 
 
@@ -1202,13 +1502,13 @@ def _sync_result_json(
         ],
     }
 
+    # v4 merge-safe sync: only populate MISSING keys; NEVER overwrite custom agent-authored fields
     for k, v in updates.items():
-        if k in ("status", "change_records", "sources") and res.get(k):
-            continue
-        res[k] = v
+        if k not in res or res[k] is None or res[k] == "":
+            res[k] = v
     if isinstance(res.get("result"), dict):
         for k, v in updates.items():
-            if k in res["result"] or k in ckeys:
+            if (k in res["result"] and (res["result"][k] is None or res["result"][k] == "")) or (k in ckeys and k not in res["result"]):
                 res["result"][k] = v
 
     result_path.parent.mkdir(parents=True, exist_ok=True)

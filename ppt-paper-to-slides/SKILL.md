@@ -1,37 +1,35 @@
 ---
 name: ppt-paper-to-slides
-description: Converts real academic papers (PDF, DOCX, Markdown, JSON, TeX, CSV) plus optional .pptx templates and figures into claim-driven, template-inheriting editable .pptx slide decks with full-source extraction, verbatim Figure/Table registry verification, schematic-vs-empirical gating, native tables, aspect-locked multi-figure tiling, Latin+CJK font pairing, WCAG contrast, OOXML overlap/overflow/inheritance auditing, non-repetitive speaker notes, LibreOffice PDF/PNG previews, and evidence_and_render_report.md.
+description: Converts real academic papers (PDF, DOCX, Markdown, JSON, TeX, CSV) plus optional .pptx templates and figures into visually diverse, claim-driven, template-inheriting editable .pptx decks (v4). Features full-source extraction, PyMuPDF vector-plot page-crop fallback, 4 publication visual layouts (kpi_strip, two_column_cards, figure_evidence, academic_table three-line a:tbl), Latin+CJK font pairing, WCAG contrast, schematic-vs-empirical hard gating, OOXML overlap/overflow/inheritance auditing, /app/work/ppt/deck_contact_sheet.png thumbnail QA, and merge-safe --sync-result.
 ---
 
-# Academic Paper-to-Slides Conversion (`ppt-paper-to-slides` v3)
+# Academic Paper-to-Slides Conversion (`ppt-paper-to-slides` v4)
 
-Transform real research manuscripts into audience-calibrated, claim-driven, editable `.pptx` presentations where every claim, metric, figure, and table citation is traceable to actual source anchors and every slide inherits template masters and passes OOXML geometry, contrast, typography, and render-parity checks.
+Transform real research manuscripts into audience-calibrated, **visually rich, action-titled** editable `.pptx` presentations where every claim, metric, figure, and table citation traces verbatim to real source anchors and every slide inherits template masters with zero overlaps, zero distortion, and verified render parity.
 
-## Hard Guardrails
-1. **Read Full Real Sources & Inspect Template First**: Always run `scripts/extract_paper_storyline.py` on `/input`, then inspect the full extracted source files in `/app/work/ppt/extracted_sources/` (do not rely solely on truncated previews). Supports `.pdf` (`pymupdf -> pypdf -> pdftotext`, with deduplicated embedded image extraction and honest encrypted/scanned warnings), `.docx`, `.md`, `.txt`, `.tex`, `.csv`, `.tsv`, `.json`, standalone `.png/.jpg/.jpeg`, and `.pptx` templates.
-2. **Claim-First Restructuring & Attribution Hygiene**: Reorganize paper prose into one primary claim per slide (`title_abstract -> problem_gap -> method -> results -> discussion_limitations -> conclusion`) calibrated to `target_audience`, `slide_count_rule`, and `duration_minutes`. Explicitly distinguish the paper's own contributions from cited prior work; never fabricate metrics, sample sizes, or Figure/Table IDs not in `paper_registry.json`.
-3. **Never Frame Schematics as Empirical Evidence**: Respect `is_schematic_not_data` tags in `paper_registry.json` (caption-prioritized detection + OR-merge across sightings). Slides with `role="results"` (or empirical result titles) that cite **only** schematic figures and zero empirical figures/tables are hard-blocked.
-4. **Template Fidelity Without Silent Fallback**: When a real `.pptx` template is present, preserve its `slide_size`, `slideMaster`, `slideLayouts`, theme colors, and Latin + CJK (`a:ea`) fonts via `python-pptx` (clearing leftover sample slides and dangling `p14:sectionLst` references, removing empty unused placeholders). Never silently fall back to a blank synthetic OOXML deck if a template exists.
-5. **Clean Academic Layout, Contrast & Complementary Notes**:
-   - Auto-fit text down to `12 pt` floor (never crush `< 12 pt`), apply WCAG contrast (`>= 3.0` title, `>= 4.5` body/cells), keep `<= 5` concise bullets per content slide, embed multi-figure lists with aspect-ratio lock (`<= 5%` distortion), and render tables as native editable PowerPoint tables (`a:tbl`).
-   - Author complementary `speaker_notes` (`>= 20` chars; transitions, spoken emphasis, conditions/limits, Q&A backup) — verbatim copy-paste (`Jaccard > 0.85`) is hard-blocked.
-6. **Honest Render Parity & Harbor Contract**: Attempt LibreOffice PDF + PNG preview rendering (`soffice -> pdftoppm/fitz`), verify `pdf_page_count == slide_count`, record `pdf_fonts` and `blank_pages`, and log honestly (never fabricate previews) if `soffice` or theme fonts are missing locally. Sync verified audit metrics into `/app/output/result.json` with `--sync-result`.
+## Non-Negotiable Rules
+1. **Read Full Sources & Extract Real Paper Figures First**: Parse PDF/DOCX/MD/TeX/JSON/CSV into `/app/work/ppt/extracted_sources/`. For vector PDF plots without bitmap xrefs, `extract_paper_storyline.py` auto-renders figure pages at 180 DPI and crops high-ink figure regions to `/app/work/ppt/extracted_media/`.
+2. **Action Titles & Visual Variety (No Bullet Walls!)**: Write quantified takeaway titles (never bare `"Results"`/`"Method"`). Cap bullets at `<= 4` short phrases (`<= 18` words each). Mix all 4 layout primitives in `slide_plan.json`:
+   - `kpi_strip` (2–4 rounded metric cards + anchor labels)
+   - `two_column_cards` (symmetric *Prior Work vs. Ours* / *Limits vs. Next Steps* cards)
+   - `figure_evidence` (58% / 40% golden-split real figure + takeaways)
+   - `academic_table` (native editable three-line `a:tbl` with numeric right-align)
+3. **Evidence & Schematic Hygiene**: Distinguish the paper's contributions from prior work; always include a **Limitations & Future Work** slide. Never cite only schematic figures on `role="results"` slides (hard-blocked).
+4. **True Template Inheritance & Typography**: Preserve real template `slide_size`, `slideMaster`, `slideLayouts`, theme colors, and Latin+CJK (`a:ea`) fonts (`>= 12 pt` hard floor, WCAG contrast, zero empty placeholders, zero silent synthetic fallback).
+5. **Complementary Speaker Notes & Honest Render QA**: Author spoken notes (`[Transition]`, `[Visual Walkthrough]`, `[Q&A Backup]`, Jaccard `<= 0.85`). Inspect `/app/work/ppt/deck_contact_sheet.png` when LibreOffice renders previews, and fix any crowded slide in 1 quick pass. `--sync-result` is **merge-safe** and never overwrites custom keys in `result.json`.
 
-## Mandatory 3-Step Execution Workflow
+## 3-Step Execution Workflow
 
-### Step 1: Extract Full Sources, Storyline Buckets, Verbatim Fig/Table Registry & Template Spec
 ```bash
+# Step 1: Extract full sources, verbatim Fig/Table registry, PDF figures (bitmap + vector crop) & template spec
 python3 /skills/weekly-skill/scripts/extract_paper_storyline.py \
   --input-dir /input \
   --out-dir /app/work/ppt
 ```
-Pass `--template <path_or_name>` when multiple `.pptx` files exist and disambiguation needs an explicit hint. Outputs `/app/work/ppt/paper_registry.json`, `/app/work/ppt/storyline_digest.md`, full text under `/app/work/ppt/extracted_sources/`, and extracted PDF/deck figures under `/app/work/ppt/extracted_media/`.
+Read `/app/work/ppt/storyline_digest.md`, `/app/work/ppt/extracted_sources/*`, and `references/academic_ppt_spec.md`. Author `/app/work/ppt/slide_plan.json` using Action Titles, mixed `layout_style` primitives, real `extracted_media/` figures, and verified `paper_anchors` / `figure_table_refs`.
 
-### Step 2: Read Full Extracted Sources & Author `/app/work/ppt/slide_plan.json`
-Read the files listed in `storyline_digest.md` (`extracted_sources/*.txt`) and `paper_registry.json` (`figures_and_tables`, `constraints`, `template.layouts`). Author `/app/work/ppt/slide_plan.json` following the schema in `references/academic_ppt_spec.md`, citing ONLY verified `paper_anchors` and registered `figure_table_refs`.
-
-### Step 3: Build Editable `.pptx`, Audit OOXML/Provenance, Render Previews & Sync Result
 ```bash
+# Step 2 & 3: Build editable .pptx, audit OOXML/provenance, render PDF/PNG + work contact sheet & merge-safe sync
 python3 /skills/weekly-skill/scripts/build_and_verify_deck.py \
   --registry /app/work/ppt/paper_registry.json \
   --plan /app/work/ppt/slide_plan.json \
@@ -42,14 +40,9 @@ python3 /skills/weekly-skill/scripts/build_and_verify_deck.py \
   --md-report-out /app/output/evidence_and_render_report.md \
   --sync-result
 ```
-Exit code `0` confirms: real template inheritance (zero silent synthetic fallback), zero unused empty placeholders, consistent title font/position across slides `2..N`, zero canvas overflow, zero vertical text-box overflow, zero 2D shape overlap, zero crushed fonts (`< 12 pt`), zero image distortion (`> 5%`), zero fabricated Fig/Table IDs, zero schematic-as-results misuse, valid complementary speaker notes, `slide_count_rule` compliance, and full Harbor `output_contract` compliance.
-
-## Exception Handling
-- **Encrypted / scanned PDF**: Logged honestly in `warnings` and `source_records`; mark partial limits in `result.json` `uncertainty` without fabricating unread text.
-- **Missing local theme fonts / LibreOffice**: Recorded in `font_availability.missing` and `render_verification`; never fake PNG/PDF previews.
-- **Insufficient template placeholders**: Automatically falls back to aligned text/visual boxes inside the slide safe zone while still inheriting template master, fonts, and colors.
+Confirm exit code `0`, `"passed": true`, and `"error_count": 0`. If LibreOffice is installed, visually inspect `/app/work/ppt/deck_contact_sheet.png` before finalizing. If `soffice` or theme fonts are missing, log honestly in `uncertainty` without fabricating previews.
 
 ## Resources
-- Narrative arc, `slide_plan.json` schema, typography & exception spec: `references/academic_ppt_spec.md`
+- Visual layout primitives & speaker-notes spec: `references/academic_ppt_spec.md`
 - Scripts: `scripts/extract_paper_storyline.py`, `scripts/build_and_verify_deck.py`
-- End-to-end offline self-test: `examples/self_test.py`
+- Offline self-test: `examples/self_test.py`

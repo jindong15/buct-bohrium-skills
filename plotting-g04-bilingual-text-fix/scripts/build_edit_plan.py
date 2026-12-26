@@ -220,6 +220,7 @@ def render_prompt(plan: Dict[str, Any]) -> str:
         "- Avoid collisions with arrows, curves, borders, or adjacent labels; if tight, wrap symmetrically, scale slightly within hierarchy, or place cleanly in adjacent margin with a thin crisp leader line.",
         "",
         "[NON_TARGET_INVARIANCE]",
+        "- KEEP ALL NON-TARGET CURVES, ARROWS, SHAPES, COLORS, AND BACKGROUND PIXELS 100% IDENTICAL.",
         "- Do NOT redraw, recolor, resize, shift, or delete any non-target icon, curve, arrow, axis tick, border, or unedited text label.",
     ]
     return "\n".join(lines) + "\n"

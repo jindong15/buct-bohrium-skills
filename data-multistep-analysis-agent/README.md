@@ -1,15 +1,10 @@
-# data-multistep-analysis-agent (v3)
+# Multistep Scientific Data Analysis Co-Pilot (`data-multistep-analysis-agent` v4)
 
-Fast-start, plan-driven, fault-isolated 5-stage scientific data analysis agent Skill (`Ingest -> Clean -> Stats -> 2-Panel Viz -> Report Backfill & Audit`) supporting multi-table SQLite databases (with `sql_audit_log.sql`), multi-encoding CSV/TSV files, and pure-stdlib `.xlsx` workbooks (`agent-6aefb2fd`).
+Composable, transparent 4-step Co-Pilot Skill for **Bohrium Playground · 2026-12** (`agent-6aefb2fd`, *A Skill for Multistep Scientific Data Analysis*).
 
-## Key Capabilities
-- **Fast-Start 1-Command Baseline + Smart Resume**: Generates a complete, audited 5-stage deliverable on the first run; `--resume-from 2 --plan ...` automatically re-runs Stage 1 if the plan switches `source`.
-- **Multi-Source Ingest, ID/Dict Separation & Reconciliation**: Reads SQLite, CSV/TSV (`utf-8-sig -> gb18030 -> latin-1`), and sparse `.xlsx`; separates ID columns and dictionary tables; expands integer class detection (`target`/`y`/`origin`/etc.); logs real read-only SQL queries; and reconciles secondary sources (`>= 75%` column overlap, numeric sums + categorical parity).
-- **Priority-Ordered Cleaning & 3-Way Snapshots**: Parses footnotes/units safely, tags `OUTLIER_IQR`, `OUTLIER_MAD`, and `EXACT_DUPLICATE_ROW` without silent imputation or deletion, and emits `cleaning_rules.json`, `cleaned_dataset.csv`, `cleaned_dataset_dedup.csv`, and `cleaned_dataset_no_outliers.csv`.
-- **Exact `t`-CI Stats, Multi-Feature Screening & Multi-OLS**: Pure-stdlib `_t_ppf_975(df)`, `oneway_anova`/`welch_anova`/`kruskal_wallis` + `omega^2`, Holm/BH-FDR post-hoc, ranked feature screening, `<=20` correlations + Spearman + Fisher CI, multiple OLS (`F`, `std_beta`, `p_BH`, `VIF`), `2×2` Fisher+OR, and Full/Dedup/Outlier-Trimmed 3-way sensitivity.
-- **2-Panel Okabe-Ito Figures & List-Path Audit**: Jittered group plots, Observed-vs-Predicted + std-beta forest, scatter + 95% CI band + Pearson `r` forest (plus pure-stdlib SVG + PIL/stdlib PNG fallback), chart rationale, strictly finite JSON (`allow_nan=False`), and list-path `backfill_manifest.json` safe for dotted column names like `sepal.length`.
+## Architecture (v4 — Replacing Rigid Black-Box Automation)
+- **`scripts/inspect_workspace.py`**: Read-only profiler for `/input/case.json`, `task.md`, CSV/TSV, pure-stdlib `.xlsx`, and SQLite DBs (SHA-256 checksums, data-vs-dictionary separation, ID & integer class detection, unit extraction, duplicate/sentinel summary).
+- **`scripts/sci_toolkit.py`**: Importable helper library (pure-stdlib compatible, auto-accelerates with `scipy`/`matplotlib`): `SQLAuditConnection`, `CleaningLedger` (zero silent imputation), exact Student-`t` CI, Welch ANOVA / Kruskal-Wallis / Holm & BH-FDR, multivariable OLS (`std_beta`, `SE_HC3`, `VIF`, Breusch-Pagan, Cook's D), 3-way sensitivity, Okabe-Ito dual PNG+SVG export (with stdlib SVG fallback), strict finite JSON writer, and dotted-name-safe `BackfillRegistry`.
+- **`scripts/verify_deliverables.py`**: Non-destructive verifier checking raw SHA-256 immutability, strict finite `result.json`, `output_contract` compliance, recommended artifacts, and `<= 1e-4` zero-drift backfill reconciliation without overwriting custom agent content.
 
-## Quick Self-Test
-```bash
-PYTHONDONTWRITEBYTECODE=1 python3 examples/self_test.py
-```
+Offline self-test: `PYTHONDONTWRITEBYTECODE=1 python3 examples/self_test.py`
