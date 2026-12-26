@@ -1,55 +1,48 @@
 ---
 name: data-research-viz-pub
-description: Publication-grade dual-panel scientific data visualization Skill (v2) for SQLite databases (.db/.sqlite/.sqlite3) and CSV/TSV/XLSX tables. Separates data vs reference/data_dictionary tables (extracting real units), selects optimal chart encodings & ranks predictors, computes exact t-based 95% CIs, Welch ANOVA + BH-FDR brackets, Spearman rho + OLS 95% CI bands, Full-vs-Deduplicated sensitivity, exports dual-panel pure vector SVG + >=300 DPI PNG (+ PDF via matplotlib) with Okabe-Ito colorblind/grayscale-safe markers, emits reproduce_figure.py and standalone figure_caption.md, and reconciles Panel A+B aggregates 1-to-1 against source records.
+description: Composable publication-grade scientific data visualization Co-Pilot (v3) for SQLite databases, CSV/TSV, and .xlsx datasets. Provides inspect_viz_case.py (SHA-256, data-vs-dictionary separation, unit extraction, ID & integer class detection), pub_viz_toolkit.py (Okabe-Ito colorblind/grayscale style, exact t-CI, jitter+CI, scatter+OLS 95% band, forest plot, significance brackets, dual >=300 DPI PNG + pure editable vector SVG with stdlib SVG fallback, FigureManifest, strict finite JSON), and non-destructive audit_pub_figure.py (SVG vector purity, PNG integrity, 1-to-1 caption reconciliation, contract check).
 ---
 
-# Publication-Grade Research Data Visualization (`data-research-viz-pub` v2)
+# Publication-Grade Research Data Visualization Co-Pilot (`data-research-viz-pub` v3)
 
-Transform real SQLite databases or tabular scientific datasets into dual-panel, journal-ready figures backed by exact pure-stdlib statistical inference, reproducible plotting wrappers, standalone captions, and 1-to-1 source-data reconciliation.
+**Design principle**: Never force a generic auto-chart. Profile the real tables first, then author a **bespoke `/app/output/reproduce_figure.py`** importing `pub_viz_toolkit.py` to build a tailored multi-panel publication figure answering `task.md`, backed by a standalone `figure_caption.md`, chart-selection rationale, and 1-to-1 numeric reconciliation.
 
-## Hard Guardrails
-1. **Read Real Sources & Separate Data vs Reference Tables**: Inspect `/input/case.json`, `task.md`, data dictionaries, and actual `.db`/`.sqlite`/`.csv`/`.tsv`/`.xlsx` tables first. Tables classified as `reference` (`data_dictionary`, `metadata`, `schema`, `codebook`, `lookup`) are NEVER plotted as data — they are used strictly to extract column units and semantics.
-2. **Smart Chart Selection & Rejected Alternatives**:
-   - Exclude monotonic ID/index columns from predictors and targets.
-   - `grouped_comparison`: Panel A = jittered points + mean ± exact `t`-based 95% CI + Welch ANOVA + pairwise BH-FDR brackets; Panel B = secondary feature separation scatter.
-   - `scatter_regression`: Panel A = strongest correlated predictor (`|Pearson r|`) scatter + OLS fit + shaded 95% CI band + `r`, `ρ`, `R²`, `p`; Panel B = ranked predictor correlation forest chart (up to 10 covariates, shape+color sign encoding).
-   - Also supports `time_series` (mean ± 95% CI ribbon) and `distribution_panel` (histogram + median/IQR + Tukey outliers).
-   - Always justify rejected chart alternatives (e.g., pie charts for continuous means, truncated bar baselines, dual y-axes).
-3. **Colorblind-Safe, Grayscale-Distinguishable & Print-Sized**: Use Okabe-Ito (`#0072B2`, `#D55E00`, `#009E73`, `#CC79A7`, `#E69F00`, `#56B4E9`) paired with distinct marker shapes (`o`, `s`, `^`, `D`, `v`, `P`), `single_col` (85 mm) or `double_col` (178 mm) width, despined axes, CJK-safe fonts, `pdf.fonttype=42`, and `svg.fonttype="none"`.
-4. **Full Statistical, Unit & Duplicate Disclosure**: Annotate axis units (from dictionary/column names), exact error-bar/band definitions, `n=` per group, statistical test summaries, and Full-vs-Deduplicated sensitivity when `exact_duplicate_rows > 0`.
-5. **Dual Publication Export & Full Panel A+B Reconciliation**: Export pure vector `figure_main.svg`, `>= 300 DPI` `figure_main.png` (valid `pHYs` chunk), `figure_main.pdf` (when `matplotlib` is installed), `reproduce_figure.py`, `figure_caption.md`, `figure_data_manifest.json`, and Harbor `result.json`, then run `scripts/audit_pub_figure.py`.
+## Core Guardrails
+1. **Separate Data vs. Reference Tables**: Never plot a `data_dictionary`/`metadata` table; extract real units and semantics from it and from column headers.
+2. **Colorblind-Safe, Grayscale-Distinguishable & Honest**: Use `OKABE_ITO` colors paired with distinct `MARKERS`/`LINESTYLES`, despined axes, `>= 8 pt` readable print text, explicit axis units, per-group `n=...`, error-bar definition (`mean ± 95% CI`), and zero fabricated points.
+3. **Pure Editable Vector SVG + >=300 DPI PNG**: Keep `svg.fonttype = "none"` and zero embedded raster `<image>` inside `.svg`.
+4. **Full-vs-Deduplicated Transparency**: Disclose exact duplicate counts and note whether visual patterns hold after deduplication.
 
-## Mandatory 3-Step Execution Workflow
+## 4-Step Bespoke Workflow
 
 ```bash
-# Step 1 — Inspect sources, separate data vs dictionary, extract units & rank features
-python3 /skills/weekly-skill/scripts/inspect_viz_case.py \
-  --input-dir /input \
-  --out-dir /app/work/viz
+SKILL_DIR="/skills/weekly-skill"
+mkdir -p /app/work/viz /app/output
 
-# Step 2 — Render dual-panel publication figure (SVG + 300 DPI PNG + PDF) & manifest/caption
-python3 /skills/weekly-skill/scripts/render_pub_figure.py \
-  --profile /app/work/viz/viz_profile.json \
-  --out-dir /app/output \
-  --dpi 300 \
-  --journal-layout double_col
-
-# Step 3 — Audit vector SVG, 300-DPI PNG, accessibility, caption, repro script & 1-to-1 data fidelity
-python3 /skills/weekly-skill/scripts/audit_pub_figure.py \
-  --profile /app/work/viz/viz_profile.json \
-  --manifest /app/output/figure_data_manifest.json \
-  --svg /app/output/figure_main.svg \
-  --png /app/output/figure_main.png \
-  --caption /app/output/figure_caption.md \
-  --result /app/output/result.json \
-  --case /input/case.json \
-  --out-audit /app/work/viz/viz_audit.json
+# Step 1 — Inspect tables, dictionary units, IDs, duplicates & SHA-256
+python3 "$SKILL_DIR/scripts/inspect_viz_case.py" --input-dir /input --out-dir /app/work/viz
 ```
-Optional Step 2 overrides: `--table <sqlite_table>`, `--chart-type <grouped_comparison|scatter_regression|time_series|distribution_panel>`, `--x-col`, `--y-col`, `--group-col`.
+Read `/input/task.md`, `/app/work/viz/viz_digest.md`, and `references/publication-viz-rules.md`.
 
-Exit code `0` confirms: pure vector editable `<text>` SVG, zero embedded raster `<image>`, `>= 300 DPI` non-blank PNG, Panel A & B exact source reconciliation within `1e-4` (group `n`, `mean`, exact `t`-CI, Welch `F`; scatter `n`, Pearson `r`, Spearman `ρ`, Panel B predictor `r` values), complete caption, `reproduce_figure.py`, and full Harbor `output_contract` compliance.
+**Step 2 — Author & run `/app/output/reproduce_figure.py` (`import pub_viz_toolkit`)**:
+- Load the real data table (CSV/TSV/`.xlsx`/read-only SQLite).
+- Craft **2 complementary publication panels** matched to `task.md` (`plot_grouped_jitter_ci`, `plot_scatter_with_ci`, `plot_forest_ci`, `add_sig_bracket`) via `save_dual_figure(fig, "/app/output/figure_main")` (or `write_fallback_svg` if matplotlib is absent).
+- Record every plotted headline number in `FigureManifest` -> `/app/output/figure_data_manifest.json`.
+
+**Step 3 — Author `/app/output/figure_caption.md` & `/app/output/result.json`**:
+- Include standalone publication caption, axis units, error-bar definition, `n`, duplicate disclosure, **chart-selection rationale & rejected alternatives**, and exact numbers matching `figure_data_manifest.json`.
+- Write strict finite JSON (`allow_nan=False`) via `write_strict_json()`.
+
+```bash
+# Step 4 — Non-destructive SHA-256, SVG purity, PNG header & 1-to-1 reconciliation audit
+python3 "$SKILL_DIR/scripts/audit_pub_figure.py" \
+  --profile /app/work/viz/viz_profile.json \
+  --output-dir /app/output \
+  --out-audit /app/work/viz/audit_report.json
+```
+Confirm `"passed": true` and `"error_count": 0`. Visually inspect `/app/output/figure_main.png` for overlap or clipping before finishing.
 
 ## Resources
-- Chart selection & journal export rules: `references/publication-viz-rules.md`
-- Scripts: `scripts/inspect_viz_case.py`, `scripts/render_pub_figure.py`, `scripts/audit_pub_figure.py`
-- Offline self-test (dual-backend stdlib & matplotlib): `examples/self_test.py`
+- Visual rules & toolkit snippets: `references/publication-viz-rules.md`
+- Scripts: `scripts/inspect_viz_case.py`, `scripts/pub_viz_toolkit.py`, `scripts/audit_pub_figure.py`
+- Offline self-test: `examples/self_test.py`

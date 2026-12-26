@@ -77,6 +77,46 @@ def _extract_contract_keys(case_data: Dict[str, Any]) -> List[str]:
     return sorted(keys)
 
 
+def _autocrop_vector_figure_region(page_png: Path, out_crop: Path) -> Optional[Dict[str, Any]]:
+    """Detect tallest non-white visual band on a rendered PDF page (vector plot fallback)."""
+    try:
+        from PIL import Image  # type: ignore
+
+        im = Image.open(page_png).convert("RGB")
+        gray = im.convert("L")
+        w, h = im.size
+        if w < 100 or h < 100:
+            return None
+        pix = gray.load()
+        sx = max(1, w // 240)
+        row_ink = [sum(1 for x in range(0, w, sx) if pix[x, y] < 242) / max(1, len(range(0, w, sx))) for y in range(h)]
+        bands, in_b, st_y = [], False, 0
+        for y, r in enumerate(row_ink):
+            if r > 0.015 and not in_b:
+                in_b, st_y = True, y
+            elif r <= 0.015 and in_b:
+                if (y - st_y) >= int(h * 0.12):
+                    bands.append((st_y, y))
+                in_b = False
+        if in_b and (h - st_y) >= int(h * 0.12):
+            bands.append((st_y, h))
+        if not bands:
+            return None
+        y0, y1 = max(bands, key=lambda b: b[1] - b[0])
+        pad = 12
+        y0, y1 = max(0, y0 - pad), min(h, y1 + pad)
+        xs = [x for x in range(0, w, max(1, w // 320)) if any(pix[x, yy] < 242 for yy in range(y0, y1, max(1, (y1 - y0) // 120)))]
+        x0, x1 = max(0, (min(xs) - pad) if xs else 0), min(w, (max(xs) + pad) if xs else w)
+        if (x1 - x0) < 120 or (y1 - y0) < 100:
+            return None
+        cropped = im.crop((x0, y0, x1, y1))
+        out_crop.parent.mkdir(parents=True, exist_ok=True)
+        cropped.save(out_crop)
+        return {"file": str(out_crop.resolve()), "name": out_crop.name, "dimensions": [cropped.width, cropped.height], "extraction_mode": "vector_page_crop"}
+    except Exception:
+        return None
+
+
 def _read_pdf_text(pdf_path: Path, media_out_dir: Optional[Path] = None) -> Tuple[str, str, List[Dict[str, Any]]]:
     extracted_imgs: List[Dict[str, Any]] = []
     if importlib.util.find_spec("fitz") is not None:
@@ -88,6 +128,8 @@ def _read_pdf_text(pdf_path: Path, media_out_dir: Optional[Path] = None) -> Tupl
             if media_out_dir is not None:
                 seen_xrefs: Set[int] = set()
                 for pno, page in enumerate(doc, 1):
+                    ptxt_pg = page.get_text("text")
+                    before_n = len(extracted_imgs)
                     for img_info in page.get_images(full=True):
                         xref = img_info[0]
                         if xref in seen_xrefs:
@@ -103,8 +145,20 @@ def _read_pdf_text(pdf_path: Path, media_out_dir: Optional[Path] = None) -> Tupl
                                 dst = media_out_dir / f"{pdf_path.stem}_p{pno}_x{xref}.{ext}"
                                 dst.write_bytes(raw)
                                 extracted_imgs.append(
-                                    {"file": str(dst), "name": dst.name, "source": f"{pdf_path.name}#page{pno}", "dimensions": [w, h]}
+                                    {"file": str(dst), "name": dst.name, "source": f"{pdf_path.name}#page{pno}", "dimensions": [w, h], "extraction_mode": "embedded_bitmap"}
                                 )
+                        except Exception:
+                            continue
+                    if len(extracted_imgs) == before_n and re.search(r"\b(?:Fig(?:ure)?\.?|Scheme)\s*\d+|图\s*\d+", ptxt_pg, re.I):
+                        try:
+                            rdir = media_out_dir.parent / "pdf_page_renders"
+                            rdir.mkdir(parents=True, exist_ok=True)
+                            fpng = rdir / f"{pdf_path.stem}_p{pno}.png"
+                            page.get_pixmap(dpi=180).save(str(fpng))
+                            cm = _autocrop_vector_figure_region(fpng, media_out_dir / f"{pdf_path.stem}_p{pno}_vecfig.png")
+                            if cm:
+                                cm["source"] = f"{pdf_path.name}#page{pno}"
+                                extracted_imgs.append(cm)
                         except Exception:
                             continue
             return txt, "pymupdf", extracted_imgs

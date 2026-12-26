@@ -1,4 +1,4 @@
-# SUBMISSION — ppt-template-layout-adapt (`ppt-710fbc72`, v3)
+# SUBMISSION — ppt-template-layout-adapt (`ppt-710fbc72`, v4)
 
 ## 好任务
 本 Skill 面向「学术 PPT 模板与格式适配」任务：解决科研汇报适配组织模板时最常见的六类顽疾——多 `.pptx` 输入时模板与草稿原稿混淆、长论文 PDF/DOCX 截断导致后半段实验结果丢失、仅套用封面而正文页未继承模板母版与版式（或残留空白占位符）、图表拉伸与原生表格缺失、文本框溢出后被压到 `< 12 pt` 或中英文字体/对比度失衡，以及缺少改前/改后对比记录与导出渲染核验。

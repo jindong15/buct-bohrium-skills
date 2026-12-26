@@ -237,6 +237,7 @@ def _render_figure_prompt(fig: Dict[str, Any], style_cfg: Dict[str, Any], mappin
         f"- Typography: {json.dumps(typo, ensure_ascii=False)}",
         f"- Geometry/Strokes: {json.dumps(geom, ensure_ascii=False)}",
         f"- Style source: {style_cfg.get('style_source', 'locked')}",
+        "- KEEP BACKGROUND COLOR, STROKE WEIGHT, ICON STYLE, AND TYPOGRAPHY 100% CONSISTENT WITH ANCHOR FIGURE.",
         "",
         "[CONTENT_AND_ORIENTATION_LOCK]",
         f"- Target orientation: {fig.get('orientation', 'landscape')} (MUST NOT flip landscape <-> portrait).",

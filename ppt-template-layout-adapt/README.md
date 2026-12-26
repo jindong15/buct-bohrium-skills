@@ -1,12 +1,10 @@
-# ppt-template-layout-adapt
+# Academic Presentation Template & Layout Adaptation (`ppt-template-layout-adapt` v4)
 
-Harbor Skill for **Academic Presentation Template and Layout Adaptation** (`ppt-710fbc72`, v3).
+Template-inheriting academic `.pptx` adaptation Skill for **Bohrium Playground · 2026-12** (`ppt-710fbc72`).
 
-## Structure
-- `SKILL.md` — 4-step template master/layout inheritance and deck-wide consistency workflow.
-- `SUBMISSION.md` — Competition submission statement (`好任务` / `好作品` / `好效果`).
-- `GITHUB_URL.txt` — Public GitHub link.
-- `scripts/inspect_template.py` — Disambiguates template vs starting deck, profiles slide size, Latin/EA/CS theme fonts & colors, `slideLayout` placeholders, `fc-list` font status, starting-deck baseline defects, full PDF/DOCX/text sources, and task constraints.
-- `scripts/adapt_and_audit_deck.py` — Adapts `.pptx` with genuine placeholder inheritance, two-column/multi-figure/table builders, CJK+Latin contrast & non-crushing auto-fit; runs OOXML audit (bounds, 2D overlap, text-box overflow, consistency, aspect ratio, provenance, notes); renders PDF/PNG previews; syncs `result.json` and writes `adaptation_report.md`.
-- `references/template-adaptation-spec.md` — Placeholder-role mapping, Latin+CJK font/contrast rules, table/multi-figure rules, and batch QA checklist.
-- `examples/self_test.py` — Self-contained `tempfile` verification suite covering multi-layout adaptation, starting-deck migration, and 10 negative guard checks.
+## Highlights (v4)
+- **PDF Vector-Plot Fallback (`scripts/inspect_template.py`)**: Extracts embedded bitmaps AND auto-renders/crops high-ink figure regions at 180 DPI for vector-only PDF figures.
+- **True Template Inheritance + 4 Publication Visual Layouts (`scripts/adapt_and_audit_deck.py`)**: Preserves real template `slideMaster`/`slideLayout`, placeholder matching, Latin+CJK (`a:ea`) fonts, WCAG contrast, AND adds `kpi_strip`, `two_column_cards` (`_Header`-safe), `figure_evidence` (58%/40%), and three-line `academic_table` (`a:tbl`).
+- **Work-Only Contact Sheet & Merge-Safe Sync**: Emits `/app/work/ppt/deck_contact_sheet.png` after LibreOffice rendering and never overwrites custom keys in `result.json`.
+
+Offline self-test: `PYTHONDONTWRITEBYTECODE=1 python3 examples/self_test.py`

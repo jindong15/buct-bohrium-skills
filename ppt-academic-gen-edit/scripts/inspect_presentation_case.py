@@ -507,6 +507,7 @@ def _read_sources(input_dir: Path, out_dir: Path) -> Tuple[List[Dict[str, Any]],
                             full_parts.append(f"--- Page {pg_i} ---\n{ptxt}")
                             if ptxt:
                                 blocks.append({"anchor": f"S{len(blocks)+1:03d}", "file": rel, "page": pg_i, "text": ptxt[:12000]})
+                            before_n = len(pdf_imgs)
                             for im in pg.get_images(full=True):
                                 xref = im[0]
                                 if xref in seen_x:
@@ -520,7 +521,18 @@ def _read_sources(input_dir: Path, out_dir: Path) -> Tuple[List[Dict[str, Any]],
                                         media_dir.mkdir(parents=True, exist_ok=True)
                                         dst = media_dir / f"{p.stem}_p{pg_i}_x{xref}.{iext}"
                                         dst.write_bytes(base["image"])
-                                        pdf_imgs.append({"file": str(dst.resolve()), "name": dst.name, "dimensions": [w, h]})
+                                        pdf_imgs.append({"file": str(dst.resolve()), "name": dst.name, "dimensions": [w, h], "extraction_mode": "embedded_bitmap"})
+                                except Exception:
+                                    pass
+                            if len(pdf_imgs) == before_n and re.search(r"\b(?:Fig(?:ure)?\.?|Scheme)\s*\d+|图\s*\d+", ptxt, re.I):
+                                try:
+                                    rdir = media_dir.parent / "pdf_page_renders"
+                                    rdir.mkdir(parents=True, exist_ok=True)
+                                    fpng = rdir / f"{p.stem}_p{pg_i}.png"
+                                    pg.get_pixmap(dpi=180).save(str(fpng))
+                                    cm = _autocrop_vector_figure_region(fpng, media_dir / f"{p.stem}_p{pg_i}_vecfig.png")
+                                    if cm:
+                                        pdf_imgs.append(cm)
                                 except Exception:
                                     pass
                         extracted, engine = True, "pymupdf"
@@ -554,6 +566,46 @@ def _read_sources(input_dir: Path, out_dir: Path) -> Tuple[List[Dict[str, Any]],
             if not extracted and engine != "encrypted":
                 warnings.append(f"PDF {rel} could not be parsed (no fitz/pypdf/pdftotext available).")
     return blocks, source_records, pdf_imgs, warnings
+
+
+def _autocrop_vector_figure_region(page_png: Path, out_crop: Path) -> Optional[Dict[str, Any]]:
+    """Detect tallest non-white visual band on a rendered PDF page (vector plot fallback)."""
+    try:
+        from PIL import Image  # type: ignore
+
+        im = Image.open(page_png).convert("RGB")
+        gray = im.convert("L")
+        w, h = im.size
+        if w < 100 or h < 100:
+            return None
+        pix = gray.load()
+        sx = max(1, w // 240)
+        row_ink = [sum(1 for x in range(0, w, sx) if pix[x, y] < 242) / max(1, len(range(0, w, sx))) for y in range(h)]
+        bands, in_b, st_y = [], False, 0
+        for y, r in enumerate(row_ink):
+            if r > 0.015 and not in_b:
+                in_b, st_y = True, y
+            elif r <= 0.015 and in_b:
+                if (y - st_y) >= int(h * 0.12):
+                    bands.append((st_y, y))
+                in_b = False
+        if in_b and (h - st_y) >= int(h * 0.12):
+            bands.append((st_y, h))
+        if not bands:
+            return None
+        y0, y1 = max(bands, key=lambda b: b[1] - b[0])
+        pad = 12
+        y0, y1 = max(0, y0 - pad), min(h, y1 + pad)
+        xs = [x for x in range(0, w, max(1, w // 320)) if any(pix[x, yy] < 242 for yy in range(y0, y1, max(1, (y1 - y0) // 120)))]
+        x0, x1 = max(0, (min(xs) - pad) if xs else 0), min(w, (max(xs) + pad) if xs else w)
+        if (x1 - x0) < 120 or (y1 - y0) < 100:
+            return None
+        cropped = im.crop((x0, y0, x1, y1))
+        out_crop.parent.mkdir(parents=True, exist_ok=True)
+        cropped.save(out_crop)
+        return {"file": str(out_crop.resolve()), "name": out_crop.name, "dimensions": [cropped.width, cropped.height], "extraction_mode": "vector_page_crop"}
+    except Exception:
+        return None
 
 
 def _build_fig_table_registry(text: str) -> Tuple[List[Dict[str, Any]], List[str], List[str]]:

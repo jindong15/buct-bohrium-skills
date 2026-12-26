@@ -1,10 +1,10 @@
-# Publication-Grade Research Data Visualization (`data-research-viz-pub` v2)
+# Publication-Grade Research Data Visualization Co-Pilot (`data-research-viz-pub` v3)
 
-Dual-panel, Okabe-Ito colorblind/grayscale-safe publication figure Skill for **Bohrium Playground · 2026-12** (`challenge-9562cc8d`, *科研数据可视化*).
+Composable 4-step visualization Co-Pilot for **Bohrium Playground · 2026-12** (`challenge-9562cc8d`, *Research Data Visualization*).
 
-## Highlights
-- **Data vs Reference Table Separation & Smart Feature Ranking (`scripts/inspect_viz_case.py` v2)**: Skips `data_dictionary`/`metadata` tables for plotting, extracts units from dictionaries & column names, checks SQLite-vs-CSV `snapshot_parity`, reads `.xlsx` via stdlib, excludes ID columns, and ranks predictors by `|Pearson r|` or between-group variance ratio.
-- **Exact Pure-Stdlib Stats & Dual-Panel Renderer (`scripts/render_pub_figure.py` v2)**: Exact `t_ppf_975(df)`, Welch ANOVA + BH-FDR brackets, Spearman `rho`, OLS 95% CI band, ranked correlation forest (Panel B), Full-vs-Deduplicated sensitivity, `matplotlib` & pure-stdlib SVG + 300-DPI PNG backends, plus `reproduce_figure.py`, `figure_caption.md`, `figure_data_manifest.json`, and `result.json`.
-- **Full Panel A+B Reconciliation Auditor (`scripts/audit_pub_figure.py` v2)**: Verifies pure vector SVG, `>= 300 DPI` non-blank PNG, Okabe-Ito colors, caption completeness, `reproduce_figure.py`, source-data reconciliation (`<= 1e-4`), and Harbor `output_contract`.
+## Architecture (v3)
+- **`scripts/inspect_viz_case.py`**: Read-only profiler separating data vs dictionary tables, extracting header/dict units, detecting ID & integer class columns, counting exact duplicates, and recording SHA-256 checksums.
+- **`scripts/pub_viz_toolkit.py`**: Importable plotting toolkit (Okabe-Ito palette + distinct markers, exact Student-`t` CI, jitter+CI, scatter+OLS 95% band, forest plot, significance brackets, dual `>= 300 DPI` PNG + editable pure-vector SVG, stdlib SVG fallback, `FigureManifest`, strict finite JSON).
+- **`scripts/audit_pub_figure.py`**: Non-destructive auditor verifying SHA-256 immutability, SVG purity (no `<image>`, valid XML), PNG header integrity, 1-to-1 `figure_data_manifest.json` ↔ `figure_caption.md` reconciliation, and `output_contract` compliance.
 
 Offline self-test: `PYTHONDONTWRITEBYTECODE=1 python3 examples/self_test.py`

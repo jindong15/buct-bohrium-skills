@@ -3,9 +3,11 @@ name: ppt-academic-gen-edit
 description: Evidence-mapped academic presentation generation and true surgical deck-editing workflow for Harbor ppt-6ad93034 (v3). Extracts full paper/PDF/DOCX/CSV sources to extracted_sources/, disambiguates template vs starting decks, inspects OOXML layouts/fonts/colors/baseline issues, generates or surgically edits editable .pptx decks (keep verified untouched, edit, remove in descending order, add) with rollback backups, native tables, aspect-locked multi-figure tiling, Latin+CJK (a:ea) font pairing, WCAG contrast, OOXML overlap/overflow/schematic-as-results auditing, LibreOffice PDF/PNG parity, slide_diff.json, edit_and_render_report.md, and --sync-result.
 ---
 
-# Academic Presentation Generation & Surgical Editing (`ppt-6ad93034` — v3)
+# Academic Presentation Generation & Surgical Editing (`ppt-6ad93034` — v4)
 
-Builds claim-driven editable academic `.pptx` decks from full research materials OR performs true surgical multi-turn edits (`keep` / `edit` / `remove` / `add`) on existing `.pptx` decks with **verbatim untouched-slide verification**, **rollback backups**, **native tables & aspect-locked multi-figure tiling**, **OOXML overlap/overflow/contrast audits**, **schematic-vs-empirical gating**, and **distinct spoken notes**.
+Builds **visually rich, action-titled** editable academic `.pptx` decks from full research materials (with PyMuPDF vector-plot 180 DPI autocrop fallback) OR performs true surgical multi-turn edits (`keep` / `edit` / `remove` / `add`) on existing `.pptx` decks with **verbatim untouched-slide verification**, **rollback backups**, **4 publication visual layouts** (`kpi_strip` / `two_column_cards` / `figure_evidence` / `academic_table` three-line `a:tbl`), **work-only contact sheet QA** (`/app/work/ppt/deck_contact_sheet.png`), **OOXML overlap/overflow/contrast audits**, **schematic-vs-empirical gating**, and **merge-safe `--sync-result`**.
+
+> **Visual Quality Mandate (Generate & Added Slides)**: Use quantified Action Titles (never bare `"Results"`/`"Method"`), cap bullets at `<= 4` concise lines, mix `layout_style` (`kpi_strip`, `two_column_cards`, `figure_evidence`, `academic_table`) across slides `2..N`, and inspect `/app/work/ppt/deck_contact_sheet.png` when LibreOffice renders previews.
 
 ---
 

@@ -1,17 +1,15 @@
-# Statistical Decision Rules & Diagnostics Matrix (v3)
+# Statistical Decision Rules (`data-stats-inference-audit` v4)
 
-## 1. Test Selection by Study Design & Assumptions
-| Study Design | Assumptions Checked | Parametric Primary | Non-Parametric / Robust Counterpart | Effect Sizes & CIs |
-|---|---|---|---|---|
-| 2 Independent Groups | Shapiro-Wilk / Jarque-Bera, Levene / Brown-Forsythe, `n >= 5` | Welch's t-test | Mann-Whitney U | `Hedges' g`, `Cliff's delta`, exact `t`-CI & bootstrap CI |
-| `>= 3` Independent Groups | Per-group normality, Brown-Forsythe equal variance | One-Way ANOVA (equal var) / **Welch's One-Way ANOVA** (unequal var) | Kruskal-Wallis H | `eta^2`, `omega^2`, `epsilon^2`, Holm & BH-FDR post-hoc |
-| Multi-Feature Screening (`--target-cols`) | Per-feature omnibus routing | Sorted by descending `eta^2` | Kruskal-Wallis where non-normal | Holm & BH-FDR across screened features |
-| Continuous Multivariable (`>= 2` predictors) | Residual normality, **Breusch-Pagan heteroscedasticity**, VIF, leverage, Cook's D | Pearson `r` + Multivariable OLS | Spearman `rho` + **HC3 heteroscedasticity-robust SEs** | `R^2`, `adj_R^2`, `RMSE`, `std_beta`, Fisher-z CI, exact `t`-CI |
-| Paired (`--paired-cols`) | Normality of paired differences | Paired t-test | Wilcoxon signed-rank | `Cohen's dz`, rank-biserial `r` |
-| Categorical Contingency (`--contingency-cols`) | Minimum expected cell count | Pearson Chi-square | **`2×2` Fisher's exact test** | `Cramér's V`, Odds Ratio + Woolf CI (Haldane-Anscombe if 0 cell) |
+## 1. Test Routing by Design
+- **2 independent groups**: Welch's `t`-test (`Hedges' g`, exact `t`-CI) alongside Mann-Whitney U when skewed.
+- **3+ independent groups** (e.g., Iris species, Wine cultivar/origin): Classical ANOVA (`eta^2`, `omega^2`) + Welch One-Way ANOVA + Kruskal-Wallis (`epsilon^2`) + pairwise post-hoc with **Holm-Bonferroni & BH-FDR**.
+- **Multiple continuous outcomes**: `screen_features()` sorted descending by `eta^2` with Holm/BH-FDR.
+- **Continuous multivariable regression**: `ols_regression()` reporting `R^2`, `adj_R^2`, `RMSE`, `F`, `beta`, `std_beta`, `SE`, `SE_HC3`, `p`, `p_BH`, `p_HC3`, exact `t`-CI, `VIF`, Breusch-Pagan heteroscedasticity LM test, and Cook's D.
+- **Paired designs**: `paired_test()` (`Cohen's dz`, Wilcoxon signed-rank).
+- **2x2 contingency**: `fisher_2x2()` (exact Fisher `p` + Haldane-adjusted OR 95% CI).
 
-## 2. Hard Interpretation & Integrity Guardrails
-- **ID & Class Hygiene**: Automatically exclude `id`/`row_id`/sequential integer IDs from numeric analyses; detect integer-coded class variables (`target`, `y`, `origin`, `variety`, etc.).
-- **Duplicate & Outlier Sensitivity**: Never silently delete duplicates or outliers; always publish `Full Sample` vs `Deduplicated` vs `Outlier-Trimmed` side by side.
-- **No Bare p-Values & Finite JSON**: Report exact statistic, `df`, `p`, effect size, and `(1-alpha)*100%` CI; forbid `NaN`/`Infinity` tokens.
-- **Reconciliation & Audit**: Confirm `rows_total`, `target_mean`, and `target_sd` in `statistical_report.md` match `statistical_results.json` within `1e-4`, raw SHA-256 unchanged, and `reproduce.sh` / `sql_audit_log.sql` present.
+## 2. Never Report Bare p-Values
+Every inferential claim MUST pair test statistic, `df`, `p` (plus adjusted `p_holm`/`p_bh` when multiple comparisons), effect size, and finite CI (honoring `alpha`). Explicitly separate **statistical significance** from **practical significance** and avoid causal claims on observational snapshots.
+
+## 3. Three-Way Sensitivity
+When exact duplicates or outliers exist, run `three_way_sensitivity(full_rows, dedup_rows, trimmed_rows, fn)` side by side and state whether findings hold, shift magnitude, or flip significance.

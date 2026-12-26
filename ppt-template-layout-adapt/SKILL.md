@@ -3,9 +3,11 @@ name: ppt-template-layout-adapt
 description: Faithful academic PPT template master/layout inheritance and deck-wide batch layout consistency workflow for Harbor ppt-710fbc72 (v3). Disambiguates template vs starting deck, extracts full PDF/DOCX/text sources and embedded media, adapts ALL slides via genuine placeholder-type matching (single/two-column, native tables, aspect-locked multi-figures, Latin+CJK fonts, WCAG contrast, footers/slide numbers, distinct speaker notes), audits 2D overlap/overflow/consistency/provenance, renders PDF+PNG previews, and syncs result.json + adaptation_report.md.
 ---
 
-# Academic Presentation Template & Layout Adaptation (`ppt-710fbc72` — v3)
+# Academic Presentation Template & Layout Adaptation (`ppt-710fbc72` — v4)
 
-Adapts research papers (`.pdf`, `.docx`, `.md`, `.tex`) or starting `.pptx` drafts to a specified `.pptx` template with **genuine master/layout inheritance**, **zero unused placeholders**, **zero 2D overlaps or text overflow**, **aspect-ratio-locked figures (`<= 5%`)**, **native editable tables**, **Latin+CJK typography**, and **per-slide provenance**.
+Adapts research papers (`.pdf` with PyMuPDF vector-plot 180 DPI autocrop fallback, `.docx`, `.md`, `.tex`) or starting `.pptx` drafts to a specified `.pptx` template with **genuine master/layout inheritance**, **4 publication visual layouts** (`kpi_strip` / `two_column_cards` / `figure_evidence` / `academic_table` three-line `a:tbl` using template theme accent colors), **zero unused placeholders**, **zero 2D overlaps or text overflow**, **aspect-ratio-locked figures (`<= 5%`)**, **Latin+CJK typography**, **work-only contact sheet QA** (`/app/work/ppt/deck_contact_sheet.png`), and **merge-safe `--sync-result`**.
+
+> **Visual Quality Mandate**: Use quantified Action Titles, keep `<= 4` concise bullets per slide/card, mix `layout_style` primitives across slides `2..N`, and inspect `/app/work/ppt/deck_contact_sheet.png` after LibreOffice rendering.
 
 ## Core Operating Rules (Non-Negotiable)
 

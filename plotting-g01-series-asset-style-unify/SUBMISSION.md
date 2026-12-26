@@ -1,4 +1,4 @@
-# SUBMISSION — plotting-g01-series-asset-style-unify (`challenge-c6011c12`, v3)
+# SUBMISSION — plotting-g01-series-asset-style-unify (`challenge-c6011c12`, v4)
 
 ## 好任务
 本 Skill 面向「G01｜系列图的素材与风格统一」任务：解决单篇论文或汇报中多张关联科研插图常见的“同类对象画法不一致、配色与字体割裂、参考图色板未自动提取、增补或替换新图时风格跑偏、节点重叠或数量对不上、缺少可复用配置”问题。同时支持多模态生图/编辑模型（Mode A）与可编辑矢量 SVG+PNG（Mode B）两类真实科研场景，明确不处理捏造科学结论或无依据改动原图科学关系。

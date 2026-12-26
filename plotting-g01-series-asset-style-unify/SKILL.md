@@ -3,9 +3,9 @@ name: plotting-g01-series-asset-style-unify
 description: Multi-figure scientific series asset reuse and visual style unification workflow for Harbor G01 (challenge-c6011c12, v3). Classifies reference/asset/source files, samples real reference palettes, builds data-driven style_config.json and asset_mapping.json registries with incremental Figure N+1 support, provides both Mode A (multimodal image-gen Anchor-First prompts) and Mode B (modular <defs> SVG+PNG rendering with 14 icons, external SVG/raster asset inlining, exact visual object counts, multi-row/grid/zone layout, CJK wrapping, and smart Bezier routing), builds a side-by-side series contact sheet, and audits SVG font/palette/overlap/node-count parity, raster tone/hue similarity, and output_contract.
 ---
 
-# Series Figure Asset Reuse & Style Unification (`challenge-c6011c12` / G01 — v3)
+# Series Figure Asset Reuse & Style Unification (`challenge-c6011c12` / G01 — v4)
 
-Unifies visual style (object drawing finish, icons, color palette, stroke weights, arrows, background tone, and typography) and canonical asset counts across multi-figure scientific sets, ensuring newly added or replaced figures (`N+1`) strictly inherit the confirmed Style Bible and asset registry.
+Unifies visual style (object drawing finish, icons, color palette, stroke weights, arrows, background tone, and typography) and canonical asset counts across multi-figure scientific sets, ensuring newly added or replaced figures (`N+1`) strictly inherit the confirmed Style Bible and asset registry. Includes journal-style rounded `panel_label` badges in Mode B, strict anchor-consistency lock in Mode A prompts, merge-safe `--sync-result`, and non-blocking heuristic drift/palette warnings so valid multimodal generations are never falsely blocked.
 
 ---
 

@@ -327,11 +327,14 @@ def render_figure_svg(
         f'  <rect x="0" y="0" width="{W}" height="{H}" fill="{bg}"/>',
     ]
 
-    # Panel label (e.g., a, b, c)
+    # Panel label badge (journal-style rounded badge e.g., a, b, c)
     if fig.get("panel_label"):
+        plbl = str(fig["panel_label"]).strip()
+        bw_badge = max(24.0, len(plbl) * 9.0 + 14.0)
+        lines.append(f'  <rect x="14" y="14" width="{bw_badge:.1f}" height="24" rx="5" fill="{primary}"/>')
         lines.append(
-            f'  <text x="20" y="34" font-family="{html.escape(font)}" font-size="{title_pt + 2:.1f}" '
-            f'font-weight="bold" fill="{stroke}">{html.escape(str(fig["panel_label"]))}</text>'
+            f'  <text x="{14 + bw_badge/2.0:.1f}" y="31" text-anchor="middle" font-family="{html.escape(font)}" '
+            f'font-size="{title_pt:.1f}" font-weight="bold" fill="#FFFFFF">{html.escape(plbl)}</text>'
         )
 
     title_txt = str(fig.get("title") or fig.get("figure_id") or "")

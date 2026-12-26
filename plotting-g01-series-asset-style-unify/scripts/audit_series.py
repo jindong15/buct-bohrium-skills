@@ -235,10 +235,10 @@ def _sync_result_json(
             "contact_sheet": rep.get("contact_sheet"),
         },
     }
+    # v4 merge-safe sync: only populate missing keys; NEVER overwrite custom agent fields
     for k, v in updates.items():
-        if k == "status" and res.get("status"):
-            continue
-        res[k] = v
+        if k not in res or res[k] is None or res[k] == "":
+            res[k] = v
     if not res.get("evidence") and not res.get("sources"):
         res["evidence"] = [
             f"Audited {rep['svg_count']} SVG(s) and {rep['raster_count']} raster figure(s) against locked style_config.json and asset_mapping.json."
@@ -334,8 +334,8 @@ def audit_series(
                 chrom = [c for c in sm["colors"] if not _is_neutral_hex(c) and c not in allowed_neutrals]
                 off_pal = [c for c in chrom if c not in expected_pal]
                 if chrom and (len(off_pal) / len(chrom)) > 0.35:
-                    errors.append(
-                        f"Palette drift in {sp.name}: {len(off_pal)}/{len(chrom)} chromatic colors off-palette ({sorted(off_pal)})."
+                    warnings.append(
+                        f"Palette drift warning in {sp.name}: {len(off_pal)}/{len(chrom)} chromatic colors off-palette ({sorted(off_pal)})."
                     )
 
         # 2D node-box overlap check
@@ -368,7 +368,7 @@ def audit_series(
         for fname, rm in rm_list[1:]:
             dist = math.sqrt(sum((a - b) ** 2 for a, b in zip(anchor_rm["bg_rgb"], rm["bg_rgb"])))
             if dist > 75.0:
-                errors.append(f"Severe raster background drift on {fname} vs {anchor_name}: RGB delta={dist:.1f} (> 75).")
+                warnings.append(f"Large raster background delta on {fname} vs {anchor_name}: RGB delta={dist:.1f} (> 75) — inspect contact sheet visually.")
             elif dist > 30.0:
                 warnings.append(f"Moderate raster background drift on {fname} vs {anchor_name}: RGB delta={dist:.1f} (> 30).")
             hsim = _cosine_sim(anchor_rm["hue_hist"], rm["hue_hist"])

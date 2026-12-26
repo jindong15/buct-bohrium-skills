@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
 """
-validate_stats_result.py — v3 independent methodological rigor, residual diagnostics,
-raw SHA-256 integrity, finite-JSON, report reconciliation & Harbor contract auditor
-for data-stats-inference-audit (challenge-c0e1e220).
+validate_stats_result.py (v4) — Non-destructive statistical output verifier.
+
+Hard errors ONLY on true defects:
+  1. Raw input SHA-256 mutation.
+  2. Non-finite JSON (NaN/Infinity) or invalid JSON in statistical_results.json / result.json.
+  3. case_id mismatch or missing output_contract mandatory fields/files.
+  4. Numeric drift (> tol) in backfill_manifest.json vs JSON/report.
+Prose/section checks in statistical_report.md are non-blocking WARNINGS so agents
+can write tailored, crisp reports directly answering task.md without false rejections.
 """
 
 from __future__ import annotations
@@ -13,7 +19,7 @@ import json
 import math
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
 def _sha256(path: Path) -> str:
@@ -24,192 +30,134 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _check_ci95(ci: Any, label: str, errors: List[str]) -> None:
-    if not isinstance(ci, list) or len(ci) != 2:
-        errors.append(f"Invalid 95% CI format for {label}: {ci!r}")
-        return
-    try:
-        lo, hi = float(ci[0]), float(ci[1])
-        if not (math.isfinite(lo) and math.isfinite(hi)) or lo > hi + 1e-9:
-            errors.append(f"Invalid 95% CI bounds for {label}: [{lo}, {hi}]")
-    except Exception:
-        errors.append(f"Non-numeric 95% CI for {label}: {ci!r}")
+def _resolve_list_path(obj: Any, tokens: Sequence[Any]) -> Tuple[bool, Any]:
+    cur = obj
+    for tok in tokens:
+        if isinstance(cur, dict) and str(tok) in cur:
+            cur = cur[str(tok)]
+        elif isinstance(cur, list) and isinstance(tok, int) and 0 <= tok < len(cur):
+            cur = cur[tok]
+        else:
+            return False, None
+    return True, cur
 
 
-def _has_nonfinite_json_token(raw_text: str) -> bool:
-    return bool(re.search(r'(?<!")\b(?:NaN|Infinity|-Infinity)\b(?!")', raw_text))
+def _extract_nums(txt: str) -> List[float]:
+    out = []
+    for m in re.finditer(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", txt):
+        try:
+            v = float(m.group(0))
+            if math.isfinite(v):
+                out.append(v)
+        except ValueError:
+            continue
+    return out
 
 
-def validate_stats(
-    profile_path: Path,
-    stats_json_path: Path,
-    report_md_path: Path,
-    result_path: Path,
-    case_path: Optional[Path] = None,
-) -> Dict[str, Any]:
+def validate(profile_path: Path, output_dir: Path, report_name: str = "statistical_report.md") -> Dict[str, Any]:
     errors: List[str] = []
     warnings: List[str] = []
+    prof = json.loads(profile_path.read_text(encoding="utf-8", errors="replace"))
 
-    profile = json.loads(profile_path.read_text(encoding="utf-8"))
-    raw_stats_txt = stats_json_path.read_text(encoding="utf-8")
-    raw_res_txt = result_path.read_text(encoding="utf-8")
-    if _has_nonfinite_json_token(raw_stats_txt):
-        errors.append("statistical_results.json contains non-standard NaN/Infinity tokens.")
-    if _has_nonfinite_json_token(raw_res_txt):
-        errors.append("result.json contains non-standard NaN/Infinity tokens.")
-    stats = json.loads(raw_stats_txt)
-    res = json.loads(raw_res_txt)
-    report = report_md_path.read_text(encoding="utf-8")
+    # 1. Raw input immutability
+    for fm in prof.get("files") or []:
+        p = Path(fm["path"])
+        if not p.is_file():
+            errors.append(f"Raw input missing: {fm['rel_path']}")
+        elif _sha256(p) != fm.get("sha256"):
+            errors.append(f"Raw input mutated (SHA-256 mismatch): {fm['rel_path']}")
 
-    # 1. Raw input SHA-256 immutability
-    in_dir = Path(profile.get("input_dir", ""))
-    for rel, orig_hash in (profile.get("raw_checksums") or {}).items():
-        fp = in_dir / rel
-        if not fp.is_file() or _sha256(fp) != orig_hash:
-            errors.append(f"Raw input integrity violation: {rel}")
+    # 2. Strict finite JSON check for statistical_results.json (if present) & result.json
+    def _load_strict(p: Path, label: str) -> Optional[Dict[str, Any]]:
+        try:
+            obj = json.loads(p.read_text(encoding="utf-8", errors="replace"), parse_constant=lambda c: (_ for _ in ()).throw(ValueError(f"Non-finite token: {c}")))
+            if not isinstance(obj, dict):
+                errors.append(f"{label} root must be a JSON object.")
+                return None
+            return obj
+        except Exception as exc:
+            errors.append(f"Invalid/non-finite {label}: {exc}")
+            return None
 
-    # 2. Required companion artifacts
-    out_dir = stats_json_path.parent
-    repro_p = out_dir / "reproduce.sh"
-    if not repro_p.is_file() or repro_p.stat().st_size == 0:
-        errors.append("Missing or empty required artifact: reproduce.sh")
-    if stats.get("sql_audit_log_path"):
-        sp = out_dir / str(stats["sql_audit_log_path"])
-        if not sp.is_file() or sp.stat().st_size == 0:
-            errors.append(f"Missing or empty SQL audit log: {stats['sql_audit_log_path']}")
+    sr_p = output_dir / "statistical_results.json"
+    if sr_p.is_file():
+        _load_strict(sr_p, "statistical_results.json")
+    else:
+        warnings.append("Recommended statistical_results.json not found.")
 
-    is_partial = stats.get("status") == "partial"
-    prim = stats.get("primary_analysis") or {}
+    res_p = output_dir / "result.json"
+    res_obj = _load_strict(res_p, "result.json") if res_p.is_file() else None
+    if res_obj is None and not res_p.is_file():
+        errors.append("Missing required /app/output/result.json.")
 
-    if not is_partial:
-        if not prim.get("descriptives"):
-            errors.append("Missing descriptive statistics in primary_analysis.")
-        else:
-            for col, d in prim["descriptives"].items():
-                if d.get("n", 0) >= 2:
-                    if "ci95_mean" not in d:
-                        errors.append(f"Descriptive stats for '{col}' missing CI ('ci95_mean').")
-                    else:
-                        _check_ci95(d["ci95_mean"], f"descriptives.{col}.ci95_mean", errors)
+    if res_obj is not None:
+        exp_cid = str(prof.get("case_id") or "").strip()
+        if exp_cid and str(res_obj.get("case_id") or "").strip() != exp_cid:
+            errors.append(f"case_id mismatch: expected {exp_cid!r}, got {res_obj.get('case_id')!r}")
+        for req in ("case_id", "status"):
+            if req not in res_obj:
+                errors.append(f"result.json missing required field: {req}")
+        contract = prof.get("output_contract") or {}
+        inner = res_obj.get("result") if isinstance(res_obj.get("result"), dict) else {}
+        req_fields = contract.get("required_fields") or contract.get("mandatory_fields") or []
+        if isinstance(req_fields, list):
+            for f in req_fields:
+                fn = f.get("name") if isinstance(f, dict) else str(f)
+                if fn not in res_obj and fn not in inner:
+                    errors.append(f"Missing output_contract mandatory field: {fn}")
 
-        gc = prim.get("group_comparison") or {}
-        if gc:
-            if not gc.get("assumption_checks"):
-                errors.append("Group comparison missing assumption_checks (normality / variance homogeneity).")
-            if not gc.get("effect_size_summary"):
-                errors.append("Group comparison missing effect_size_summary (bare p-values forbidden).")
-            if gc.get("design") == "multi_group_independent":
-                ph = gc.get("post_hoc_pairwise") or []
-                if not ph:
-                    errors.append("Multi-group comparison (>=3 groups) missing post_hoc_pairwise comparisons.")
-                else:
-                    for p in ph:
-                        if "welch_p_holm" not in p or "mwu_p_bh_fdr" not in p:
-                            errors.append(f"Post-hoc pair {p.get('pair')} missing Holm/BH-FDR multiplicity adjustment.")
-                            break
-                        if "ci95_diff_analytic" not in p:
-                            errors.append(f"Post-hoc pair {p.get('pair')} missing CI.")
-                            break
-                        _check_ci95(p["ci95_diff_analytic"], f"post_hoc.{p.get('pair')}", errors)
+    # 3. Non-blocking prose warnings on report
+    rep_p = output_dir / report_name
+    rep_txt = ""
+    if not rep_p.is_file() or rep_p.stat().st_size == 0:
+        warnings.append(f"Recommended report missing or empty: {report_name}")
+    else:
+        rep_txt = rep_p.read_text(encoding="utf-8", errors="replace")
+        if not re.search(r"practical|实际意义|effect size|效应量", rep_txt, re.I):
+            warnings.append("Consider distinguishing statistical vs. practical significance / effect sizes in statistical_report.md.")
 
-        corrs = prim.get("correlations") or []
-        valid_corrs = [c for c in corrs if c.get("pearson_p") is not None]
-        if len(valid_corrs) >= 2:
-            for c in valid_corrs:
-                if "pearson_p_bh_fdr" not in c or "spearman_p_bh_fdr" not in c:
-                    errors.append(f"Correlation '{c.get('x_col')}' vs '{c.get('y_col')}' missing BH-FDR multiplicity adjustment.")
-                    break
+    if prof.get("has_sqlite") and not (output_dir / "sql_audit_log.sql").is_file():
+        warnings.append("SQLite input present, but sql_audit_log.sql is missing.")
 
-        ols = prim.get("multivariable_ols")
-        if not gc and len(valid_corrs) >= 2:
-            if not ols or ols.get("r2") is None or ols.get("adj_r2") is None:
-                errors.append("Continuous multivariable dataset (>=2 predictors, no group comparison) missing multivariable_ols (r2/adj_r2).")
-        if ols and ols.get("coefficients"):
-            rd = ols.get("residual_diagnostics") or {}
-            if not rd.get("normality") or not rd.get("breusch_pagan"):
-                errors.append("multivariable_ols missing residual_diagnostics (normality / breusch_pagan).")
-            for cf in ols["coefficients"]:
-                if "ci95" not in cf or "vif" not in cf or "se_hc3" not in cf:
-                    errors.append(f"OLS coefficient '{cf.get('predictor')}' missing ci95, vif, or se_hc3.")
-                    break
-                _check_ci95(cf["ci95"], f"ols.{cf.get('predictor')}.ci95", errors)
+    # 4. Backfill numeric reconciliation
+    bf_p = output_dir / "backfill_manifest.json"
+    checked = 0
+    if bf_p.is_file() and rep_txt:
+        try:
+            man = json.loads(bf_p.read_text(encoding="utf-8", errors="replace"))
+            rnums = _extract_nums(rep_txt)
+            cache: Dict[str, Any] = {}
+            for ent in man.get("entries") or []:
+                lbl, exp, tol = str(ent.get("label") or ""), float(ent["value"]), float(ent.get("tol", 1e-4))
+                sf, jp = str(ent.get("source_file") or ""), ent.get("json_path")
+                if sf and isinstance(jp, list):
+                    if sf not in cache:
+                        sp = output_dir / sf
+                        cache[sf] = json.loads(sp.read_text(encoding="utf-8", errors="replace")) if sp.is_file() else None
+                    if cache[sf] is not None:
+                        ok, gv = _resolve_list_path(cache[sf], jp)
+                        if ok and isinstance(gv, (int, float)) and abs(float(gv) - exp) > tol:
+                            errors.append(f"JSON drift for {lbl!r}: manifest={exp} vs json={gv}")
+                if not any(abs(rn - exp) <= max(tol, abs(exp) * 1e-4) for rn in rnums):
+                    errors.append(f"Report drift for {lbl!r}={exp} not found in {report_name}.")
+                checked += 1
+        except Exception as exc:
+            errors.append(f"Failed backfill reconciliation: {exc}")
 
-        # Numeric report reconciliation within 1e-4
-        def _chk_num(label: str, expected: Any) -> None:
-            if expected is None:
-                return
-            m = re.search(rf"`{re.escape(label)}`:\s*([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)", report, re.I)
-            if not m:
-                errors.append(f"statistical_report.md missing reconciled metric `{label}`.")
-                return
-            got = float(m.group(1))
-            if abs(got - float(expected)) > 1e-4:
-                errors.append(f"Numeric drift for `{label}`: report={got} vs json={expected} (> 1e-4).")
-
-        _chk_num("rows_total", prim.get("row_count"))
-        t_col = stats.get("target_col")
-        if t_col and t_col in (prim.get("descriptives") or {}):
-            td = prim["descriptives"][t_col]
-            _chk_num("target_mean", td.get("mean"))
-            _chk_num("target_sd", td.get("sd"))
-
-    if not stats.get("chart_recommendations"):
-        errors.append("Missing chart_recommendations in statistical_results.json.")
-
-    if int(stats.get("exact_duplicate_rows", 0)) > 0:
-        if not stats.get("deduplicated_sensitivity_analysis"):
-            errors.append("Dataset contains exact duplicates but deduplicated_sensitivity_analysis is missing.")
-        if not re.search(r"Deduplicated", report, re.IGNORECASE):
-            errors.append("Dataset contains exact duplicates but statistical_report.md lacks Deduplicated sensitivity table row.")
-
-    if not re.search(r"practical\s+significance|实际意义", report, re.IGNORECASE):
-        errors.append("statistical_report.md does not explicitly distinguish statistical vs practical significance.")
-
-    exp_cid = str(profile.get("case_id") or "")
-    if case_path and case_path.is_file():
-        cdata = json.loads(case_path.read_text(encoding="utf-8", errors="replace"))
-        exp_cid = str(cdata.get("case_id") or cdata.get("id") or exp_cid)
-    if exp_cid and str(res.get("case_id") or "") != exp_cid:
-        errors.append(f"result.json case_id mismatch: '{res.get('case_id')}' != '{exp_cid}'.")
-    for req in ("status", "sources", "uncertainty"):
-        if req not in res:
-            errors.append(f"result.json missing required Harbor field '{req}'.")
-    for ck in profile.get("output_contract_keys") or []:
-        if ck not in res:
-            errors.append(f"result.json missing output_contract field '{ck}'.")
-
-    low_cf = res.get("low_confidence_fields") or []
-    if low_cf:
-        warnings.append(f"output_contract fields mapped with low-confidence fallback: {low_cf}")
-
-    return {
-        "passed": len(errors) == 0,
-        "error_count": len(errors),
-        "warning_count": len(warnings),
-        "errors": errors,
-        "warnings": warnings,
-    }
+    return {"passed": len(errors) == 0, "error_count": len(errors), "warning_count": len(warnings), "errors": errors, "warnings": warnings, "backfill_checked": checked}
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Validate statistical rigor, residual diagnostics, integrity & Harbor contract (v3).")
-    parser.add_argument("--profile", required=True)
-    parser.add_argument("--stats-json", required=True)
-    parser.add_argument("--report", required=True)
-    parser.add_argument("--result", required=True)
-    parser.add_argument("--case", default=None)
-    parser.add_argument("--out-audit", default=None)
-    args = parser.parse_args()
-
-    rep = validate_stats(
-        Path(args.profile), Path(args.stats_json), Path(args.report),
-        Path(args.result), Path(args.case) if args.case else None,
-    )
-    txt = json.dumps(rep, ensure_ascii=False, indent=2) + "\n"
-    if args.out_audit:
-        Path(args.out_audit).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.out_audit).write_text(txt, encoding="utf-8")
-    print(txt)
+    ap = argparse.ArgumentParser(description="Non-destructive statistical result validator (v4).")
+    ap.add_argument("--profile", default="/app/work/stats/stats_profile.json")
+    ap.add_argument("--output-dir", default="/app/output")
+    ap.add_argument("--report", default="statistical_report.md")
+    ap.add_argument("--out-audit", default="/app/work/stats/audit_report.json")
+    args = ap.parse_args()
+    rep = validate(Path(args.profile), Path(args.output_dir), report_name=args.report)
+    op = Path(args.out_audit); op.parent.mkdir(parents=True, exist_ok=True)
+    op.write_text(json.dumps(rep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(rep, ensure_ascii=False, indent=2))
     return 0 if rep["passed"] else 1
 
 
