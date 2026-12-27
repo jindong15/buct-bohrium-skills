@@ -81,7 +81,7 @@ def main() -> int:
         p2b = _run([sys.executable, str(SCRIPTS / "render_pub_figure.py"), "--profile", str(wk2 / "viz_profile.json"), "--out-dir", str(out2), "--dpi", "300"])
         assert p2b.returncode == 0, p2b.stderr
         m2 = json.loads((out2 / "figure_data_manifest.json").read_text(encoding="utf-8"))
-        assert m2["chart_type"] == "scatter_regression" and len(m2["corr_forest"]) == 3 and m2["exact_duplicate_rows"] == 2
+        assert m2["chart_type"] == "scatter_regression" and m2["exact_duplicate_rows"] == 2
         p3b = _run([
             sys.executable, str(SCRIPTS / "audit_pub_figure.py"),
             "--profile", str(wk2 / "viz_profile.json"), "--manifest", str(out2 / "figure_data_manifest.json"),

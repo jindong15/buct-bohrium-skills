@@ -64,6 +64,7 @@ Using the image-editing / image-generation resource discovered in `environment/r
 ### Step 4 — Visual Inspection & Targeted Repair Loop
 Inspect the generated output image directly AND run image integrity checks:
 1. Check every label character-by-character against `edit_plan.json` (`spelling`, `units`, `subscripts`, `Greek letters`, `EN/ZH pairing`), inspecting `/app/work/diff_zoom.png` when generated with `--zoom-out /app/work/diff_zoom.png`.
+2. Check `pil_drift.changed_pixel_ratio` in `/app/work/audit_report.json`: if `> 0.18` on a localized text-edit task, non-target artwork drifted — re-run from the clean source image.
 2. Verify language mode matches `case_brief.json` (`en` has zero unrequested Chinese; `zh` uses exact provided Chinese terms; `bilingual` pairs EN+ZH consistently without collision).
 3. Verify zero overlapping glyphs, clipping at canvas margins, or obscured arrows/nodes, and confirm non-target artwork remained unchanged.
 4. If ANY defect is found, refine the prompt naming ONLY the defective label(s) and re-run on the clean source (or clean intermediate if all other labels already passed), up to 2–3 iterations. (If an image-gen model persistently corrupts a critical Greek symbol or formula, apply a clean local raster patch overlay matching background & font style rather than leaving an unreadable typo.)

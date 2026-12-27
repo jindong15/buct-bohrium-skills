@@ -158,6 +158,7 @@ def render_prompt(plan: Dict[str, Any]) -> str:
 
     lines = [
         "Edit ONLY the specified text labels in the provided scientific figure while keeping ALL artwork, curves, arrows, shapes, colors, panels, and non-target text 100% unchanged.",
+        f"Source image(s): {plan.get('source_images', [])} — preserve exact original aspect ratio and pixel dimensions.",
         "",
         f"[LANGUAGE_VERSION_LOCK]\n{lang_rule}",
         "",
