@@ -1,16 +1,24 @@
-# SUBMISSION — plotting-g04-bilingual-text-fix (`challenge-f2630d48`, v3)
+# SUBMISSION — plotting-g04-bilingual-text-fix (`challenge-f2630d48`)
 
 ## 好任务
-本 Skill 面向「G04｜文字修正与中英双语排版」任务：解决科研插图标签修正中常见的四大失真——因中文任务说明含“中英文对照表”而被误判为双语输出、长标签或科学符号（`μM`/`µM`、`cm⁻¹`、`kg/m³`、`°C`/`℃`、`Å`、`MPa`）丢失或被擅自删减、无空格中文标签断行失衡或遮挡箭头、以及改字时误重绘非目标图形。
+本 Skill 面向「科研绘图｜G04｜文字修正与中英双语排版」任务，解决科研插图在修订文字时最常踩中的四类硬伤：
+1. **语言版本跑偏**：题目提示词为中文时，生图模型容易把本应保持英文的图稿擅自翻成中文，或擅自多出未要求的版本；
+2. **科学符号与限定语丢失**：把短标签改成长标签或中英双语时，模型常为省空间擅自删减限定词、单位或 `α`/`μM`/`cm⁻¹` 等科学符号；
+3. **长标签/双语排版遮挡图形**：文字扩展后与箭头、节点或相邻图元重叠；
+4. **非目标区域连带走样**：仅改几处文字却把原有图形、配色或连接关系改坏。
+
+**适用对象与输入/产出**：接收原始图稿、目标标签位置、给定准确替换文字/中英对照表、语言版本与字体要求（`/input/case.json`、`task.md` 与 `environment/resources.yaml`）；实际产出严格符合目标语言版本的修正图稿、标签核对记录与满足 `output_contract` 的 `/app/output/result.json`。不负责自行创造未给出的术语翻译，也不擅自修改未指定的图形内容。
 
 ## 好作品
-`plotting-g04-bilingual-text-fix` v3 由三个纯 Python 3.8+ 标准库脚本（自动兼容 `PIL` 像素差异、三栏对比图与局部放大图）协同构成，采用**精简 4 步闭环 + 非阻塞启发式检查**设计：
-1. **语言优先级锁定与规格解析（`scripts/inspect_case.py`）**：确保显式单语指令（如“按中英文对照表保持英文版”）精准锁定为 `en` 而非误判 `bilingual`；识别 `bilingual_order`（`en_above_zh`/`zh_above_en`/`inline`）、读取 `.svg`/PNG/JPG 尺寸并脱敏解析 `resources.yaml`。
-2. **扩展符号单位锁、中英智能换行与强约束 Prompt（`scripts/build_edit_plan.py`）**：锁定希腊字母、`μ`/`µ`、`℃`/`°C`/`Å`/`MPa`/`kg/m³`/`mA/cm²`/`cm⁻¹` 等符号与单位；英文保护“数字+单位”不拆行，无空格中文按视觉宽度平衡断行；提示词强制要求所有非目标曲线/箭头/形状/配色/背景像素 100% 保持原样。
-3. **差异叠图 + 局部放大裁剪 + 合并安全非阻塞审计（`scripts/audit_text_edit.py` v3）**：全部辅助检查图（`diff_overlay.png` 与自动定位像素变化外接框放大的 `diff_zoom.png`）严格输出至 `/app/work/`，避免污染 `/app/output/`；**仅对致命契约与文件损坏报错**（`result.json` 非法/`case_id` 不符/缺必填字段/图片缺失或损坏/SVG XML 非法），启发式文本/符号/单位/漂移阈值检查降级为非阻塞 `warnings`，杜绝误杀正确视觉产出；`--sync-result` 仅补齐缺失键，绝不覆写自定义字段。
+Skill 采用「契约解析 → 字符与排版锁定 → 生图模型执行与复核 → 确定性校验」四段式流水线：
+1. **`SKILL.md`**：定义语言版本锁定、科学字符零删减、非目标区域不变、基于 `environment/resources.yaml` 调用生图/改图模型及 5 步执行闭环与复核纠错流程；
+2. **`scripts/inspect_case.py`**：纯标准库解析 `/input/case.json`、`task.md`、`environment/resources.yaml` 与输入图片尺寸，输出结构化 `/app/work/case_brief.json`（自动过滤敏感凭证字段）；
+3. **`scripts/build_edit_plan.py`**：生成标签逐字核对清单与带非断行单位保护（不拆开数字与单位）的中英/长标签智能换行建议，构造包含 `[LANGUAGE_VERSION_LOCK]`、`[EXACT_LABEL_REPLACEMENTS]` 与 `[NON_TARGET_INVARIANCE]` 的锁定提示词 `/app/work/edit_prompt.txt`；
+4. **`scripts/audit_text_edit.py`**：检查产出图像文件存在性、PNG/JPEG 文件头完整性、可选 PIL 非目标区域像素漂移比例、科学符号与目标文本完整核对记录、语言版本合规性，并对照 `output_contract` 校验 `/app/output/result.json`。
+5. **`references/typography-and-symbol-rules.md`**：沉淀中英主副字号层级、希腊字母/上下标防失真与空白区外移避让规则。
 
 ## 好效果
-通过 `examples/self_test.py` 在临时目录完成离线验证：
-- **3 组正向场景**：含“中英文对照表+保持英文版”陷阱精准锁 `en`（生成 `diff_overlay.png` 与 `diff_zoom.png` 且 `/app/output/` 零污染、自定义字段完整保留）、长无空格中文标签平衡断行、双语配对排版全部通过（`passed: true`, `error_count: 0`）；
-- **非阻塞警告与 3 项致命守卫**：启发式文本/符号/中文混入检查均准确触发 `warnings` 且不阻断（`passed: true`）；缺少 `output_contract` 必填键、`case_id` 不符、PNG 文件头损坏均精准拦截（`passed: false`）。
-以上仅报告本地离线验证结果，正式得分以平台 Harbor 评测为准。
+使用 `examples/self_test.py` 在临时沙盒目录中构造两类典型验证案例并实际运行全流程脚本（`inspect_case.py` → `build_edit_plan.py` → `audit_text_edit.py`）：
+1. **双语+科学符号扩写测试**：模拟含 `IC₅₀ = 12.5 μM`、`α-Synuclein (25 mg/kg)`、`cm⁻¹` 等长标签与中英双语要求，验证智能换行不拆散数字与单位，输出图与完整核对 `result.json` 一次通过校验（`passed: true`, `error_count: 0`）；
+2. **仅英文版防跑偏+缺失符号拦截测试**：模拟中文任务描述但 `case.json` 要求 `language: "en"` 的场景，验证当 `result.json` 误含中文字符或遗漏 `μ` / `IC₅₀` 时，`audit_text_edit.py` 准确报错拦截（exit code `1`）。
+本说明仅报告上述本地自测结果；隐藏评测集运行得分以平台 Harbor 实测为准。

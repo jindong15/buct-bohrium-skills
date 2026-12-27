@@ -569,61 +569,6 @@ def _read_docx_text(docx_path: Path) -> str:
         return ""
 
 
-def _autocrop_vector_figure_region(page_png: Path, out_crop: Path) -> Optional[Dict[str, Any]]:
-    """Detect the largest non-white visual band on a rendered PDF page (vector plot fallback)."""
-    try:
-        from PIL import Image  # type: ignore
-
-        im = Image.open(page_png).convert("RGB")
-        gray = im.convert("L")
-        w, h = im.size
-        if w < 100 or h < 100:
-            return None
-        # Compute per-row ink ratio (pixels darker than 242)
-        pix = gray.load()
-        step_x = max(1, w // 240)
-        row_ink = []
-        for y in range(h):
-            dark = 0
-            total = 0
-            for x in range(0, w, step_x):
-                total += 1
-                if pix[x, y] < 242:
-                    dark += 1
-            row_ink.append(dark / max(1, total))
-        # Find tallest contiguous active vertical band (height >= 12% of page)
-        bands: List[Tuple[int, int]] = []
-        in_band = False
-        start_y = 0
-        for y, r in enumerate(row_ink):
-            active = r > 0.015
-            if active and not in_band:
-                in_band, start_y = True, y
-            elif not active and in_band:
-                if (y - start_y) >= int(h * 0.12):
-                    bands.append((start_y, y))
-                in_band = False
-        if in_band and (h - start_y) >= int(h * 0.12):
-            bands.append((start_y, h))
-        if not bands:
-            return None
-        y0, y1 = max(bands, key=lambda b: b[1] - b[0])
-        pad = 12
-        y0, y1 = max(0, y0 - pad), min(h, y1 + pad)
-        # Tight horizontal crop within chosen band
-        xs = [x for x in range(0, w, max(1, w // 320)) if any(pix[x, yy] < 242 for yy in range(y0, y1, max(1, (y1 - y0) // 120)))]
-        x0 = max(0, (min(xs) - pad) if xs else 0)
-        x1 = min(w, (max(xs) + pad) if xs else w)
-        if (x1 - x0) < 120 or (y1 - y0) < 100:
-            return None
-        cropped = im.crop((x0, y0, x1, y1))
-        out_crop.parent.mkdir(parents=True, exist_ok=True)
-        cropped.save(out_crop)
-        return {"file": out_crop.name, "path": str(out_crop.resolve()), "dimensions": [cropped.width, cropped.height]}
-    except Exception:
-        return None
-
-
 def _extract_pdf_pages(
     pdf_path: Path, rel: str, fig_out_dir: Path, warnings: List[str]
 ) -> Tuple[List[Tuple[int, str]], List[Dict[str, Any]], str]:
@@ -647,7 +592,6 @@ def _extract_pdf_pages(
                 if len(txt) < 25:
                     warnings.append(f"PDF p.{pno + 1} ({rel}) has low text density; likely scanned or image-only.")
                 pages.append((pno + 1, txt))
-                page_imgs_before = len(extracted_imgs)
                 for img_idx, im in enumerate(pg.get_images(full=True), 1):
                     try:
                         xref = im[0]
@@ -669,32 +613,46 @@ def _extract_pdf_pages(
                                     "source_pdf": rel,
                                     "page": pno + 1,
                                     "dimensions": [w, h],
-                                    "extraction_mode": "embedded_bitmap",
                                 }
                             )
                     except Exception:
                         pass
-                # v4: Vector-plot fallback — render page & crop high-ink region when page cites a Figure but has no bitmap xref
-                if len(extracted_imgs) == page_imgs_before and (FIG_CAPTION_RE.search(txt) or FIG_ZH_CAP_RE.search(txt)):
+                # Filtered vector-plot fallback (only when 0 bitmaps on page, caption match, and >= 8 vector drawings)
+                if not any(d.get("page") == pno + 1 for d in extracted_imgs) and re.search(r"\b(?:Fig(?:ure)?\.?|Scheme)\s*\d+|图\s*\d+", txt, re.I):
                     try:
-                        renders_dir = fig_out_dir.parent / "pdf_page_renders"
-                        renders_dir.mkdir(parents=True, exist_ok=True)
-                        pix = pg.get_pixmap(dpi=180)
-                        full_png = renders_dir / f"{pdf_path.stem}_p{pno+1}.png"
-                        pix.save(str(full_png))
-                        crop_meta = _autocrop_vector_figure_region(full_png, fig_out_dir / f"{pdf_path.stem}_p{pno+1}_vecfig.png")
-                        if crop_meta is not None:
-                            extracted_imgs.append(
-                                {
-                                    "file": crop_meta["file"],
-                                    "path": crop_meta["path"],
-                                    "source_pdf": rel,
-                                    "page": pno + 1,
-                                    "dimensions": crop_meta["dimensions"],
-                                    "extraction_mode": "vector_page_crop",
-                                    "full_page_render": str(full_png.resolve()),
-                                }
-                            )
+                        if len(pg.get_drawings()) >= 8 and importlib.util.find_spec("PIL") is not None:
+                            from PIL import Image  # type: ignore
+                            rdir = fig_out_dir.parent / "pdf_page_renders"
+                            rdir.mkdir(parents=True, exist_ok=True)
+                            fpng = rdir / f"{pdf_path.stem}_p{pno+1}.png"
+                            pg.get_pixmap(dpi=180).save(str(fpng))
+                            im = Image.open(fpng).convert("RGB")
+                            gray = im.convert("L")
+                            gw, gh = im.size
+                            pix = gray.load()
+                            sx = max(1, gw // 240)
+                            ri = [sum(1 for x in range(0, gw, sx) if pix[x, y] < 242) / max(1, len(range(0, gw, sx))) for y in range(gh)]
+                            bands, in_b, sy = [], False, 0
+                            for y, r in enumerate(ri):
+                                if r > 0.015 and not in_b:
+                                    in_b, sy = True, y
+                                elif r <= 0.015 and in_b:
+                                    if (y - sy) >= int(gh * 0.14):
+                                        bands.append((sy, y))
+                                    in_b = False
+                            if in_b and (gh - sy) >= int(gh * 0.14):
+                                bands.append((sy, gh))
+                            if bands:
+                                y0, y1 = max(bands, key=lambda b: b[1] - b[0])
+                                y0, y1 = max(0, y0 - 10), min(gh, y1 + 10)
+                                xs = [x for x in range(0, gw, max(1, gw // 320)) if any(pix[x, yy] < 242 for yy in range(y0, y1, max(1, (y1 - y0) // 120)))]
+                                x0, x1 = max(0, (min(xs) - 10) if xs else 0), min(gw, (max(xs) + 10) if xs else gw)
+                                cw, ch = x1 - x0, y1 - y0
+                                if cw >= 120 and ch >= 100 and 0.45 <= (cw / float(ch)) <= 3.2:
+                                    fig_out_dir.mkdir(parents=True, exist_ok=True)
+                                    out_img = fig_out_dir / f"{pdf_path.stem}_p{pno+1}_vecfig.png"
+                                    im.crop((x0, y0, x1, y1)).save(out_img)
+                                    extracted_imgs.append({"file": out_img.name, "path": str(out_img.resolve()), "source_pdf": rel, "page": pno + 1, "dimensions": [cw, ch], "extraction_mode": "vector_page_crop"})
                     except Exception:
                         pass
             doc.close()

@@ -1,13 +1,11 @@
 ---
 name: ppt-template-layout-adapt
-description: Faithful academic PPT template master/layout inheritance and deck-wide batch layout consistency workflow for Harbor ppt-710fbc72 (v3). Disambiguates template vs starting deck, extracts full PDF/DOCX/text sources and embedded media, adapts ALL slides via genuine placeholder-type matching (single/two-column, native tables, aspect-locked multi-figures, Latin+CJK fonts, WCAG contrast, footers/slide numbers, distinct speaker notes), audits 2D overlap/overflow/consistency/provenance, renders PDF+PNG previews, and syncs result.json + adaptation_report.md.
+description: Faithful academic PPT template master/layout inheritance and deck-wide batch layout consistency workflow for Harbor ppt-710fbc72 (v5). Disambiguates template vs starting deck, extracts full PDF (with filtered PyMuPDF vector-plot 180 DPI autocrop fallback)/DOCX/text sources and embedded media, adapts ALL slides via genuine placeholder-type matching (single/two-column, theme-contrast-safe academic 3-line native tables, aspect-locked multi-figures, Latin+CJK fonts, WCAG contrast, footers/slide numbers, distinct speaker notes), audits 2D overlap/overflow/consistency/provenance, renders PDF+PNG previews and work-only deck_contact_sheet.png for visual QA repair, and merge-safely syncs result.json + adaptation_report.md.
 ---
 
-# Academic Presentation Template & Layout Adaptation (`ppt-710fbc72` — v4)
+# Academic Presentation Template & Layout Adaptation (`ppt-710fbc72` — v5)
 
-Adapts research papers (`.pdf` with PyMuPDF vector-plot 180 DPI autocrop fallback, `.docx`, `.md`, `.tex`) or starting `.pptx` drafts to a specified `.pptx` template with **genuine master/layout inheritance**, **4 publication visual layouts** (`kpi_strip` / `two_column_cards` / `figure_evidence` / `academic_table` three-line `a:tbl` using template theme accent colors), **zero unused placeholders**, **zero 2D overlaps or text overflow**, **aspect-ratio-locked figures (`<= 5%`)**, **Latin+CJK typography**, **work-only contact sheet QA** (`/app/work/ppt/deck_contact_sheet.png`), and **merge-safe `--sync-result`**.
-
-> **Visual Quality Mandate**: Use quantified Action Titles, keep `<= 4` concise bullets per slide/card, mix `layout_style` primitives across slides `2..N`, and inspect `/app/work/ppt/deck_contact_sheet.png` after LibreOffice rendering.
+Adapts research papers (`.pdf`, `.docx`, `.md`, `.tex`) or starting `.pptx` drafts to a specified `.pptx` template with **genuine master/layout inheritance**, **zero unused placeholders**, **zero 2D overlaps or text overflow**, **aspect-ratio-locked figures (`<= 5%`)**, **native editable tables**, **Latin+CJK typography**, and **per-slide provenance**.
 
 ## Core Operating Rules (Non-Negotiable)
 
@@ -95,4 +93,4 @@ python3 "$SKILL_DIR/scripts/adapt_and_audit_deck.py" \
 ```
 
 ### Step 4 — Resolve Every Audit Error & Inspect Previews
-Fix every entry in `layout_audit.json` until `"passed": true` and `"error_count": 0`. Inspect `/app/output/slide_previews/*.png` (when `soffice` is available) and `/app/output/adaptation_report.md` before finishing.
+Fix every entry in `layout_audit.json` until `"passed": true` and `"error_count": 0`. Inspect `/app/work/ppt/deck_contact_sheet.png` and `/app/output/slide_previews/*.png` (when `soffice` is available) plus `/app/output/adaptation_report.md` visually; if ANY clipping, overlap, low contrast, or distortion appears, execute 1 targeted repair pass on `adapt_plan.json` and rebuild. Never bypass native template placeholders with hardcoded light-gray card rectangles.

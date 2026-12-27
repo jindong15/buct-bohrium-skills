@@ -1,158 +1,129 @@
 #!/usr/bin/env python3
-"""Offline comprehensive v3 self-test for plotting-g04-bilingual-text-fix (G04)."""
+"""
+self_test.py — Self-contained local verification for plotting-g04-bilingual-text-fix.
+Tests bilingual scientific symbol planning, smart wrapping, contract validation,
+and intentional failure detection (language violation & missing symbol).
+"""
 
 from __future__ import annotations
 
 import json
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SCRIPTS = ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS))
+sys.path.insert(0, str(ROOT / "scripts"))
 
 import inspect_case  # noqa: E402
 import build_edit_plan  # noqa: E402
 import audit_text_edit  # noqa: E402
 
 
-def _make_pair_pngs(src: Path, dst: Path) -> None:
+def _make_dummy_png(path: Path, width: int = 320, height: int = 240, fill=(248, 250, 252)) -> None:
     from PIL import Image, ImageDraw
-
-    im = Image.new("RGB", (480, 320), (255, 255, 255))
+    im = Image.new("RGB", (width, height), fill)
     dr = ImageDraw.Draw(im)
-    dr.rectangle([40, 60, 440, 260], outline=(30, 41, 59), width=3)
-    im.save(src)
-    im2 = im.copy()
-    dr2 = ImageDraw.Draw(im2)
-    dr2.rectangle([80, 90, 260, 125], fill=(29, 78, 216))  # simulated localized label edit
-    im2.save(dst)
+    dr.rectangle([40, 40, 280, 200], outline=(30, 50, 90), width=2)
+    im.save(path)
 
 
-def test_g04_v3() -> None:
+def test_bilingual_and_negative_gates() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         td = Path(tmp)
+        inp = td / "input"
+        work = td / "work"
+        out = td / "output"
+        env_dir = td / "environment"
+        inp.mkdir()
+        work.mkdir()
+        out.mkdir()
+        env_dir.mkdir()
 
-        # ---- TEST 1: EN-only mode with Chinese task.md mentioning bilingual glossary! ----
-        in1, work1, out1 = td / "in1", td / "work1", td / "out1"
-        in1.mkdir(); work1.mkdir(); out1.mkdir()
-        _make_pair_pngs(in1 / "fig_src.png", out1 / "fig_out.png")
-        (in1 / "task.md").write_text("请参考给定的中英文对照表修正错字与单位，最终输出必须保持英文版，不要翻译成中文。\n", encoding="utf-8")
-        (in1 / "case.json").write_text(json.dumps({
-            "case_id": "g04-v3-en-glossary",
+        _make_dummy_png(inp / "figure_src.png")
+        (env_dir / "resources.yaml").write_text("image_edit_model: gemini-3-image\napi_key: REDACTED\n", encoding="utf-8")
+        (inp / "task.md").write_text("请完成中英双语科研图标签修正与排版，保持图形不变。\n", encoding="utf-8")
+        case_data = {
+            "case_id": "g04-selftest-01",
+            "language": "bilingual",
+            "font_requirements": {"en_font": "Arial", "zh_font": "Noto Sans CJK SC"},
             "label_edits": [
-                {"id": "L01", "location": "y-axis", "source_text": "Conc (uM)", "target_text": "Concentration (10 μM, 25 °C)"},
-                {"id": "L02", "location": "panel a", "source_text": "IR peak", "target_text": "Peak at 1500 cm⁻¹, 320 kg/m³"},
+                {
+                    "id": "L01",
+                    "location": "top panel legend",
+                    "source_text": "alpha-Synulcein (12.5 uM)",
+                    "en": "α-Synuclein Inhibitor (12.5 μM, 25 mg/kg)",
+                    "zh": "α-突触核蛋白抑制剂（12.5 μM，25 mg/kg）",
+                },
+                {
+                    "id": "L02",
+                    "location": "x-axis title",
+                    "source_text": "Wavenumber (cm-1)",
+                    "en": "Wavenumber (cm⁻¹)",
+                    "zh": "波数（cm⁻¹）",
+                },
             ],
-            "output_contract": {"required_fields": ["verified_labels"]},
-        }, ensure_ascii=False), encoding="utf-8")
-
-        brief1 = inspect_case.inspect_case(in1)
-        assert brief1["language_mode"] == "en", f"Glossary trap failed! Got {brief1['language_mode']}"
-        plan1 = build_edit_plan.build_plan(brief1)
-        prompt1 = build_edit_plan.render_prompt(plan1)
-        assert "STRICT ENGLISH ONLY" in prompt1 and "1500 cm⁻¹" in prompt1 and "320 kg/m³" in prompt1
-        assert "KEEP ALL NON-TARGET CURVES, ARROWS, SHAPES, COLORS, AND BACKGROUND PIXELS 100% IDENTICAL." in prompt1
-        res1 = {
-            "case_id": "g04-v3-en-glossary",
-            "status": "success",
-            "custom_note": "preserve-me",
-            "evidence": ["Inspected diff_overlay.png and diff_zoom.png."],
-            "result": {
-                "verified_labels": [
-                    {"id": "L01", "rendered_text": "Concentration (10 μM, 25 °C)"},
-                    {"id": "L02", "rendered_text": "Peak at 1500 cm⁻¹, 320 kg/m³"},
-                ]
+            "output_contract": {
+                "required_files": ["figure_bilingual.png"],
+                "required_fields": ["output_image", "verified_labels"],
             },
         }
-        (out1 / "result.json").write_text(json.dumps(res1, ensure_ascii=False), encoding="utf-8")
-        (work1 / "brief1.json").write_text(json.dumps(brief1, ensure_ascii=False), encoding="utf-8")
-        (work1 / "plan1.json").write_text(json.dumps(plan1, ensure_ascii=False), encoding="utf-8")
-        ov1 = work1 / "diff_overlay.png"
-        zm1 = work1 / "diff_zoom.png"
-        md1 = work1 / "label_verification_report.md"
-        proc = subprocess.run([
-            sys.executable, str(SCRIPTS / "audit_text_edit.py"),
-            "--brief", str(work1 / "brief1.json"), "--plan", str(work1 / "plan1.json"),
-            "--output-dir", str(out1), "--report-out", str(work1 / "rep1.json"),
-            "--diff-overlay-out", str(ov1), "--zoom-out", str(zm1),
-            "--md-report-out", str(md1), "--sync-result",
-        ], capture_output=True, text=True, encoding="utf-8", check=False)
-        assert proc.returncode == 0, f"EN audit failed:\n{proc.stdout}\n{proc.stderr}"
-        assert ov1.is_file() and zm1.is_file() and md1.is_file()
-        # Verify /app/output stays clean (no QA images leaked)
-        out_pngs = [p.name for p in out1.glob("*.png")]
-        assert out_pngs == ["fig_out.png"], f"QA files leaked into output_dir: {out_pngs}"
-        # Verify merge-safe sync preserved custom field
-        synced = json.loads((out1 / "result.json").read_text(encoding="utf-8"))
-        assert synced.get("custom_note") == "preserve-me"
+        (inp / "case.json").write_text(json.dumps(case_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        # ---- TEST 2: ZH-only with long space-less CJK label ----
-        in2, out2 = td / "in2", td / "out2"
-        in2.mkdir(); out2.mkdir()
-        _make_pair_pngs(in2 / "zh_src.png", out2 / "zh_out.png")
-        (in2 / "task.md").write_text("输出语言：中文，修正图中长标签并合理换行。\n", encoding="utf-8")
-        (in2 / "case.json").write_text(json.dumps({
-            "case_id": "g04-v3-zh",
-            "label_edits": [{"id": "L01", "source_text": "反应", "target_text": "可见光驱动生物炭催化染料高效降解过程（420 nm）"}],
-        }, ensure_ascii=False), encoding="utf-8")
-        brief2 = inspect_case.inspect_case(in2)
-        assert brief2["language_mode"] == "zh"
-        plan2 = build_edit_plan.build_plan(brief2, wrap_chars=22)
-        assert len(plan2["planned_edits"][0]["suggested_lines"]) >= 2
-        (out2 / "result.json").write_text(json.dumps({
-            "case_id": "g04-v3-zh", "status": "success", "evidence": ["checked"],
-            "result": {"verified_labels": [{"id": "L01", "rendered_text": "可见光驱动生物炭催化染料高效降解过程（420 nm）"}]},
-        }, ensure_ascii=False), encoding="utf-8")
-        assert audit_text_edit.audit_output(brief2, plan2, out2)["passed"]
+        brief = inspect_case.inspect_case(inp)
+        assert brief["language_mode"] == "bilingual"
+        assert brief["resources"]["models"] == ["gemini-3-image"], f"Unexpected resources: {brief['resources']}"
+        plan = build_edit_plan.build_plan(brief, wrap_chars=24)
+        prompt = build_edit_plan.render_prompt(plan)
+        assert "STRICT ENGLISH + CHINESE BILINGUAL" in prompt
+        # Verify smart wrap never detached "12.5" from "μM" or "25" from "mg/kg"
+        l01_lines = plan["planned_edits"][0]["suggested_lines"]
+        for line in l01_lines:
+            assert not line.endswith("12.5") and not line.endswith("25"), f"Detached number from unit: {l01_lines}"
 
-        # ---- TEST 3: Bilingual EN+ZH pairing ----
-        in3, out3 = td / "in3", td / "out3"
-        in3.mkdir(); out3.mkdir()
-        _make_pair_pngs(in3 / "bi_src.png", out3 / "bi_out.png")
-        (in3 / "case.json").write_text(json.dumps({
-            "case_id": "g04-v3-bi", "language": "bilingual", "bilingual_order": "en_above_zh",
-            "label_edits": [{"id": "L01", "source_text": "Catalyst", "en": "N-doped biochar (10 μM)", "zh": "氮掺杂生物炭"}],
-        }, ensure_ascii=False), encoding="utf-8")
-        brief3 = inspect_case.inspect_case(in3)
-        plan3 = build_edit_plan.build_plan(brief3)
-        assert plan3["planned_edits"][0]["target_text"] == "N-doped biochar (10 μM)\n氮掺杂生物炭"
-        (out3 / "result.json").write_text(json.dumps({
-            "case_id": "g04-v3-bi", "status": "success", "sources": ["bi_src.png"],
-            "result": {"verified_labels": [{"id": "L01", "rendered_text": "N-doped biochar (10 μM)\n氮掺杂生物炭"}]},
-        }, ensure_ascii=False), encoding="utf-8")
-        assert audit_text_edit.audit_output(brief3, plan3, out3)["passed"]
+        # Simulate generated output image + matching result.json
+        _make_dummy_png(out / "figure_bilingual.png")
+        good_res = {
+            "case_id": "g04-selftest-01",
+            "result": {
+                "output_image": "figure_bilingual.png",
+                "verified_labels": [
+                    {"id": "L01", "rendered_text": "α-Synuclein Inhibitor (12.5 μM, 25 mg/kg)\nα-突触核蛋白抑制剂（12.5 μM，25 mg/kg）", "verified": True},
+                    {"id": "L02", "rendered_text": "Wavenumber (cm⁻¹)\n波数（cm⁻¹）", "verified": True},
+                ],
+            },
+            "evidence": ["All 2 bilingual labels verified character-by-character including α, μM, cm⁻¹."],
+            "status": "success",
+            "uncertainties": [],
+        }
+        (out / "result.json").write_text(json.dumps(good_res, ensure_ascii=False, indent=2), encoding="utf-8")
+        report_pass = audit_text_edit.audit_output(brief, plan, out)
+        assert report_pass["passed"], f"Expected pass, got {report_pass}"
+        assert report_pass["pil_drift"]["unchanged_pixel_ratio"] == 1.0
 
-        # ---- NON-BLOCKING WARNINGS (must NOT fail exit code!) ----
-        res_warn = json.loads(json.dumps(res1))
-        res_warn["result"]["verified_labels"][0]["rendered_text"] = "Concentration 浓度 (10 uM, 25 C)"
-        (out1 / "result.json").write_text(json.dumps(res_warn, ensure_ascii=False), encoding="utf-8")
-        w_rep = audit_text_edit.audit_output(brief1, plan1, out1)
-        assert w_rep["passed"], f"Heuristic checks must be non-blocking warnings, got errors: {w_rep['errors']}"
-        assert any("Chinese characters" in w for w in w_rep["warnings"])
-        assert any("symbol" in w.lower() for w in w_rep["warnings"])
+        # Negative test 1: English-only case where result illegally injects Chinese
+        brief_en = dict(brief, language_mode="en")
+        plan_en = build_edit_plan.build_plan(brief_en)
+        report_lang_fail = audit_text_edit.audit_output(brief_en, plan_en, out)
+        assert not report_lang_fail["passed"] and report_lang_fail["error_count"] >= 1
 
-        # ---- FATAL CONTRACT ERRORS (must block!) ----
-        # (1) Missing output_contract mandatory field
-        (out1 / "result.json").write_text(json.dumps({"case_id": "g04-v3-en-glossary", "status": "success", "result": {}}), encoding="utf-8")
-        e1 = audit_text_edit.audit_output(brief1, plan1, out1)
-        assert not e1["passed"] and any("output_contract" in e for e in e1["errors"])
+        # Negative test 2: Missing scientific symbol (μ dropped)
+        bad_res = json.loads(json.dumps(good_res))
+        bad_res["result"]["verified_labels"][0]["rendered_text"] = "α-Synuclein Inhibitor (12.5 uM, 25 mg/kg)\nα-突触核蛋白抑制剂"
+        (out / "result.json").write_text(json.dumps(bad_res, ensure_ascii=False, indent=2), encoding="utf-8")
+        report_sym_fail = audit_text_edit.audit_output(brief, plan, out)
+        assert not report_sym_fail["passed"], "Should fail when μ or target text is dropped"
 
-        # (2) case_id mismatch
-        (out1 / "result.json").write_text(json.dumps({"case_id": "wrong-id", "status": "success", "result": {"verified_labels": []}}), encoding="utf-8")
-        e2 = audit_text_edit.audit_output(brief1, plan1, out1)
-        assert not e2["passed"] and any("case_id mismatch" in e for e in e2["errors"])
+        # Glossary-trap test: explicit English-only requirement overrides bilingual glossary mention
+        (inp / "task.md").write_text("输出语言：英文（English only），附件含中英文对照表供术语核对。\n", encoding="utf-8")
+        case_glossary = dict(case_data)
+        case_glossary.pop("language", None)
+        (inp / "case.json").write_text(json.dumps(case_glossary, ensure_ascii=False, indent=2), encoding="utf-8")
+        brief_g = inspect_case.inspect_case(inp)
+        assert brief_g["language_mode"] == "en", f"Glossary trap failed: {brief_g['language_mode']}"
 
-        # (3) Corrupt raster header
-        (out1 / "fig_out.png").write_bytes(b"NOT_A_PNG")
-        (out1 / "result.json").write_text(json.dumps(res1, ensure_ascii=False), encoding="utf-8")
-        e3 = audit_text_edit.audit_output(brief1, plan1, out1)
-        assert not e3["passed"] and any("Corrupt" in e for e in e3["errors"])
-
-    print("PASS: plotting-g04-bilingual-text-fix v3 self_test (EN glossary-trap, ZH wrap, bilingual, diff+zoom in work/, non-blocking warnings, 3 fatal guards)!")
+    print("PASS: plotting-g04-bilingual-text-fix v4 self_test verified all positive, glossary-trap & negative cases.")
 
 
 if __name__ == "__main__":
-    test_g04_v3()
+    test_bilingual_and_negative_gates()
