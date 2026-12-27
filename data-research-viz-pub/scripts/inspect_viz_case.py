@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """
-inspect_viz_case.py (v3) — Read-only profiler for publication data visualization.
+inspect_viz_case.py (v4) — Profiles SQLite (.db/.sqlite/.sqlite3), CSV/TSV, and
+pure-stdlib XLSX files for data-research-viz-pub (challenge-9562cc8d).
 
-Scans /input/case.json, task.md, CSV/TSV, pure-stdlib .xlsx, and SQLite databases.
-Captures raw SHA-256 checksums, separates data vs reference/dictionary tables,
-extracts header/dictionary units, excludes ID columns, detects integer-coded class
-columns (target/y/origin/variety), counts exact duplicates, and emits concise
-/app/work/viz/viz_profile.json + viz_digest.md.
+Upgrades over v1 (77.00 champion):
+  - Pure-stdlib .xlsx reader + SQLite-vs-CSV snapshot_parity check.
+  - Separates data tables from reference/data_dictionary tables.
+  - Excludes ID columns (id, row_id, sequential 1..N integers).
+  - Recognizes integer-coded class columns (target, class, y, cultivar, origin, variety, species).
+  - Extracts measurement units from headers (`strength (MPa)`) and dictionary tables.
+  - Plans publication-grade 2-panel (a + b) visualizations with rejected alternatives.
 """
 
 from __future__ import annotations
@@ -21,20 +24,19 @@ import re
 import sqlite3
 import xml.etree.ElementTree as ET
 import zipfile
-from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 
-REF_NAME_RE = re.compile(r"(dict|dictionary|meta|metadata|schema|codebook|lookup|glossary|variable|field)", re.I)
-ID_COL_RE = re.compile(r"^(id|row_?id|sample_?id|record_?id|index|unnamed:\s*0|obs_?id|idx|seq)$", re.I)
-CLASS_COL_RE = re.compile(r"^(class|target|label|group|species|variety|origin|cultivar|category|type|cohort|arm|y|cluster)$", re.I)
-UNIT_HDR_RE = re.compile(r"^(.+?)\s*[\(\[（]([^\)\]）]{1,24})[\)\]）]\s*$")
-MISSING_TOKENS = {"", "na", "n/a", "nan", "null", "none", ".", "-", "--", "missing"}
-SENTINELS = {"-999", "-9999", "9999", "-999.0", "-9999.0", "9999.0"}
+MISSING_STRS = {"", "na", "n/a", "null", "none", "nan", "-", "--"}
+REF_NAME_RE = re.compile(r"(dict|dictionary|meta|schema|codebook|rule|readme|provenance|note)", re.I)
+REF_HDR_KEYS = {"column_name", "field_name", "field", "variable", "description", "unit", "data_type", "role"}
+ID_NAME_RE = re.compile(r"^(?:id|row_id|index|idx|sample_id|record_id|obs_id|unnamed:?_?\d*)$", re.I)
+CLASS_NAME_KWS = ("class", "species", "group", "type", "cultivar", "category", "label", "treatment", "target", "origin", "variety")
+UNIT_HDR_RE = re.compile(r"^(.+?)\s*[\(\[（]([^\)\]）]{1,28})[\)\]）]\s*$")
 
 
-def sha256_file(path: Path) -> str:
+def _sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(65536), b""):
@@ -42,250 +44,349 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _decode(raw: bytes) -> Tuple[str, str]:
-    for enc in ("utf-8-sig", "utf-8", "gb18030", "cp1252", "latin-1"):
-        try:
-            return raw.decode(enc), enc
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("utf-8", errors="replace"), "utf-8-replace"
+def _extract_contract_keys(case_data: Dict[str, Any]) -> List[str]:
+    keys: Set[str] = set()
+    oc = case_data.get("output_contract")
+    if isinstance(oc, dict):
+        for k in ("required_fields", "mandatory_fields", "required"):
+            if isinstance(oc.get(k), list):
+                for x in oc[k]:
+                    keys.add(x["name"] if isinstance(x, dict) and "name" in x else str(x))
+        for k in ("properties", "fields"):
+            if isinstance(oc.get(k), dict):
+                keys.update(oc[k].keys())
+    elif isinstance(oc, list):
+        for x in oc:
+            keys.add(x["name"] if isinstance(x, dict) and "name" in x else str(x))
+    return sorted(keys)
 
 
-def read_delimited(path: Path) -> Tuple[List[str], List[Dict[str, str]], Dict[str, Any]]:
-    txt, enc = _decode(path.read_bytes())
-    lines = [ln for ln in txt.splitlines() if ln.strip() and not ln.strip().startswith("#")]
-    if not lines:
-        return [], [], {"encoding": enc, "delimiter": ",", "empty": True}
-    delim = "\t" if path.suffix.lower() == ".tsv" else max((",", "\t", ";"), key=lambda d: "\n".join(lines[:15]).count(d))
-    rd = csv.DictReader(io.StringIO("\n".join(lines)), delimiter=delim)
-    cols = [str(c or "").strip() for c in (rd.fieldnames or [])]
-    rows = [{str(k or "").strip(): ("" if v is None else str(v).strip()) for k, v in r.items()} for r in rd]
-    return cols, rows, {"encoding": enc, "delimiter": delim, "empty": len(rows) == 0}
-
-
-def read_xlsx_stdlib(path: Path) -> Dict[str, Tuple[List[str], List[Dict[str, str]]]]:
-    out: Dict[str, Tuple[List[str], List[Dict[str, str]]]] = {}
-    ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-    with zipfile.ZipFile(path, "r") as zf:
-        shared: List[str] = []
-        if "xl/sharedStrings.xml" in zf.namelist():
-            sr = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-            for si in sr.findall("m:si", ns):
-                shared.append("".join(t.text or "" for t in si.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")))
-        sheets: List[Tuple[str, str]] = []
-        if "xl/workbook.xml" in zf.namelist():
-            wb = ET.fromstring(zf.read("xl/workbook.xml"))
-            rels: Dict[str, str] = {}
-            if "xl/_rels/workbook.xml.rels" in zf.namelist():
-                rr = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
-                for rel in rr:
-                    tgt = rel.attrib.get("Target", "").lstrip("/")
-                    if tgt and not tgt.startswith("xl/"):
-                        tgt = "xl/" + tgt
-                    rels[rel.attrib.get("Id", "")] = tgt
-            for sh in wb.findall(".//m:sheets/m:sheet", ns):
-                rid = sh.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id", "")
-                if rid in rels and rels[rid] in zf.namelist():
-                    sheets.append((sh.attrib.get("name", "Sheet"), rels[rid]))
-        if not sheets:
-            sheets = [(Path(n).stem, n) for n in sorted(zf.namelist()) if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")]
-
-        def cidx(ref: str) -> int:
-            idx = 0
-            for ch in "".join(c for c in ref if c.isalpha()).upper():
-                idx = idx * 26 + (ord(ch) - 64)
-            return max(0, idx - 1)
-
-        for sh_name, xp in sheets:
-            root = ET.fromstring(zf.read(xp))
-            grid: List[List[str]] = []
-            max_c = 0
-            for row_el in root.findall(".//m:sheetData/m:row", ns):
-                vals: Dict[int, str] = {}
-                for c_el in row_el.findall("m:c", ns):
-                    ci = cidx(c_el.attrib.get("r", "A1"))
-                    ct = c_el.attrib.get("t", "")
-                    v_el = c_el.find("m:v", ns)
-                    is_el = c_el.find("m:is", ns)
-                    val = ""
-                    if ct == "s" and v_el is not None and v_el.text is not None:
-                        try:
-                            val = shared[int(v_el.text)]
-                        except (ValueError, IndexError):
-                            val = v_el.text
-                    elif ct == "inlineStr" and is_el is not None:
-                        val = "".join(t.text or "" for t in is_el.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t"))
-                    elif v_el is not None and v_el.text is not None:
-                        val = v_el.text
-                    vals[ci] = val.strip()
-                    max_c = max(max_c, ci + 1)
-                if vals:
-                    grid.append([vals.get(i, "") for i in range(max_c)])
-            if not grid:
-                out[sh_name] = ([], [])
-                continue
-            headers = [h if h else f"col_{i+1}" for i, h in enumerate(grid[0])]
-            rows = [{headers[i]: (rr[i] if i < len(rr) else "") for i in range(len(headers))} for rr in grid[1:] if any(str(x).strip() for x in rr)]
-            out[sh_name] = (headers, rows)
-    return out
-
-
-def _try_float(s: str) -> Optional[float]:
-    t = str(s or "").strip()
-    if t.lower() in MISSING_TOKENS or t in SENTINELS:
+def _to_float(v: Any) -> Optional[float]:
+    if v is None:
+        return None
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v) if math.isfinite(float(v)) else None
+    s = str(v).strip()
+    if s.lower() in MISSING_STRS:
         return None
     try:
-        v = float(t)
-        return v if math.isfinite(v) else None
+        x = float(s.replace(",", ""))
+        return x if math.isfinite(x) else None
     except ValueError:
         return None
 
 
-def _profile_table(name: str, src: str, cols: List[str], rows: List[Dict[str, Any]], meta: Dict[str, Any]) -> Dict[str, Any]:
-    n = len(rows)
-    sigs = [tuple(str(r.get(c, "")).strip() for c in cols) for r in rows]
-    dups = n - len(set(sigs))
-    role = "reference" if (REF_NAME_RE.search(name) or (n <= 40 and len(cols) <= 4 and any(k in " ".join(cols).lower() for k in ("unit", "description", "definition", "meaning")))) else "data"
-    hdr_units: Dict[str, str] = {}
-    id_cols: List[str] = []
-    cat_cols: List[str] = []
-    num_cols: List[str] = []
-    col_stats: List[Dict[str, Any]] = []
-    for c in cols:
-        m = UNIT_HDR_RE.match(c)
-        if m:
-            hdr_units[c] = m.group(2).strip()
-        vals = [str(r.get(c, "") if r.get(c) is not None else "").strip() for r in rows]
-        non_empty = [v for v in vals if v.lower() not in MISSING_TOKENS]
-        nums = [x for x in (_try_float(v) for v in vals) if x is not None]
-        uniq = len(set(non_empty))
-        is_id = bool(ID_COL_RE.match(c))
-        if not is_id and n >= 10 and uniq == n and nums:
-            ints = [int(v) for v in nums if float(v).is_integer()]
-            if len(ints) == n and sorted(ints) == list(range(min(ints), min(ints) + n)):
-                is_id = True
-        all_int = bool(nums) and len(nums) == len(non_empty) and all(float(v).is_integer() for v in nums)
-        is_cat = (not is_id) and (
-            (len(non_empty) > 0 and len(nums) < max(1, int(0.8 * len(non_empty))) and 2 <= uniq <= min(20, max(2, n // 3)))
-            or (all_int and 2 <= uniq <= 10 and bool(CLASS_COL_RE.match(c)))
-            or (all_int and 2 <= uniq <= 6 and n >= 30 and c.lower() in {"class", "target", "label", "y", "origin", "species", "variety"})
-        )
-        if is_id:
-            id_cols.append(c)
-        elif is_cat:
-            cat_cols.append(c)
-        elif len(nums) >= max(1, int(0.7 * max(1, len(non_empty)))):
-            num_cols.append(c)
-        cs: Dict[str, Any] = {"name": c, "missing": n - len(non_empty), "unique": uniq, "is_id": is_id, "is_cat": is_cat, "unit": hdr_units.get(c, "")}
-        if nums:
-            cs["min"], cs["max"] = round(min(nums), 4), round(max(nums), 4)
-        elif is_cat:
-            cs["top"] = dict(Counter(non_empty).most_common(5))
-        col_stats.append(cs)
-    dict_units: Dict[str, str] = {}
-    if role == "reference" and cols and rows:
-        nc = next((c for c in cols if any(k in c.lower() for k in ("col", "field", "var", "name", "metric"))), cols[0])
-        uc = next((c for c in cols if "unit" in c.lower() or "单位" in c), None)
-        if uc:
-            for r in rows:
-                k, u = str(r.get(nc, "")).strip(), str(r.get(uc, "")).strip()
-                if k and u:
-                    dict_units[k] = u
-    return {
-        "name": name, "source_path": src, "role": role, "row_count": n, "col_count": len(cols),
-        "columns": cols, "exact_duplicates": dups, "id_columns": id_cols,
-        "categorical_columns": cat_cols, "numeric_columns": num_cols,
-        "header_units": hdr_units, "dictionary_units": dict_units, "column_stats": col_stats,
-        "sample_rows": rows[:3] if role == "data" else rows[:25], "meta": meta,
-    }
+def _classify_role(name: str, columns: List[str]) -> str:
+    if REF_NAME_RE.search(Path(name).name.lower()):
+        return "reference"
+    norm = {re.sub(r"[\s\-]+", "_", c.strip().lower()) for c in columns if c.strip()}
+    if len(norm & REF_HDR_KEYS) >= 2:
+        return "reference"
+    return "data"
 
 
-def inspect_viz_case(input_dir: Path) -> Dict[str, Any]:
-    case_obj: Dict[str, Any] = {}
-    cp = input_dir / "case.json"
-    if cp.is_file():
-        try:
-            case_obj = json.loads(cp.read_text(encoding="utf-8", errors="replace"))
-        except Exception as exc:
-            case_obj = {"_parse_error": str(exc)}
-    files: List[Dict[str, Any]] = []
-    tables: List[Dict[str, Any]] = []
+def _is_id_column(col_name: str, non_null_vals: List[Any], valid_nums: List[float], n_rows: int) -> bool:
+    if ID_NAME_RE.match(col_name.strip()):
+        return True
+    if n_rows >= 10 and len(valid_nums) == n_rows and all(abs(x - round(x)) < 1e-9 for x in valid_nums):
+        ints = [int(round(x)) for x in valid_nums]
+        if ints == list(range(1, n_rows + 1)) or ints == list(range(0, n_rows)):
+            return True
+    return False
+
+
+def _extract_header_units(cols: List[str]) -> Dict[str, str]:
     units: Dict[str, str] = {}
-    warnings: List[str] = []
-    for p in sorted(input_dir.rglob("*")):
-        if not p.is_file():
+    for c in cols:
+        m = UNIT_HDR_RE.match(c.strip())
+        if m:
+            units[c] = m.group(2).strip()
+    return units
+
+
+def _extract_dict_units(cols: List[str], rows: List[Tuple[Any, ...]]) -> Dict[str, str]:
+    lower = [c.strip().lower() for c in cols]
+    fi = next((i for i, c in enumerate(lower) if c in ("column_name", "field_name", "field", "variable", "name", "column")), None)
+    ui = next((i for i, c in enumerate(lower) if "unit" in c or "单位" in c), None)
+    if fi is None or ui is None:
+        return {}
+    out: Dict[str, str] = {}
+    for r in rows:
+        fn = str(r[fi] if fi < len(r) and r[fi] is not None else "").strip()
+        uv = str(r[ui] if ui < len(r) and r[ui] is not None else "").strip()
+        if fn and uv and uv.lower() not in MISSING_STRS:
+            out[fn] = uv
+    return out
+
+
+def read_xlsx_sheet(path: Path) -> Tuple[List[str], List[Tuple[Any, ...]]]:
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with zipfile.ZipFile(path, "r") as zf:
+        names = set(zf.namelist())
+        shared: List[str] = []
+        if "xl/sharedStrings.xml" in names:
+            sr = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            shared = ["".join(si.itertext()) for si in sr.findall(f"{ns}si")]
+        sheet_files = sorted(
+            (n for n in names if re.match(r"^xl/worksheets/sheet\d+\.xml$", n)),
+            key=lambda s: int(re.findall(r"\d+", s)[-1]),
+        )
+        if not sheet_files:
+            return [], []
+        root = ET.fromstring(zf.read(sheet_files[0]))
+        raw_rows: List[List[str]] = []
+        max_col = 0
+        for r_el in root.findall(f".//{ns}row"):
+            row_map: Dict[int, str] = {}
+            nxt = 0
+            for c_el in r_el.findall(f"{ns}c"):
+                m = re.match(r"^([A-Za-z]+)", c_el.attrib.get("r", ""))
+                if m:
+                    cidx = 0
+                    for ch in m.group(1).upper():
+                        cidx = cidx * 26 + (ord(ch) - ord("A") + 1)
+                    cidx -= 1
+                else:
+                    cidx = nxt
+                nxt = cidx + 1
+                t = c_el.attrib.get("t", "")
+                if t == "inlineStr":
+                    el = c_el.find(f"{ns}is")
+                    val = "".join(el.itertext()) if el is not None else ""
+                else:
+                    v_el = c_el.find(f"{ns}v")
+                    rv = v_el.text if (v_el is not None and v_el.text is not None) else ""
+                    val = shared[int(rv)] if (t == "s" and rv.isdigit() and int(rv) < len(shared)) else rv
+                row_map[cidx] = val
+                max_col = max(max_col, cidx + 1)
+            if any(str(v).strip() for v in row_map.values()):
+                raw_rows.append([row_map.get(i, "") for i in range(max_col)])
+        if not raw_rows:
+            return [], []
+        headers = [h.strip() for h in raw_rows[0]]
+        while headers and not headers[-1]:
+            headers.pop()
+        w = len(headers)
+        rows = [tuple((r + [""] * max(0, w - len(r)))[:w]) for r in raw_rows[1:]]
+        return headers, rows
+
+
+def _profile_table(cols: List[str], rows: List[Tuple[Any, ...]]) -> Dict[str, Any]:
+    n = len(rows)
+    seen = set()
+    dups = 0
+    for r in rows:
+        sig = tuple("" if x is None else str(x).strip() for x in r)
+        if sig in seen:
+            dups += 1
+        else:
+            seen.add(sig)
+    num_cols: List[str] = []
+    cat_cols: List[str] = []
+    id_cols: List[str] = []
+    for idx, c in enumerate(cols):
+        vals = [r[idx] if idx < len(r) else None for r in rows]
+        non_null = [v for v in vals if v is not None and str(v).strip().lower() not in MISSING_STRS]
+        nums = [x for x in (_to_float(v) for v in non_null) if x is not None]
+        distinct = sorted({str(v).strip() for v in non_null})
+        is_num = len(non_null) > 0 and (len(nums) / len(non_null) >= 0.85)
+        if _is_id_column(c, non_null, nums, n):
+            id_cols.append(c)
             continue
-        rel = p.relative_to(input_dir).as_posix()
-        files.append({"rel_path": rel, "path": str(p), "size_bytes": p.stat().st_size, "sha256": sha256_file(p)})
-        suf = p.suffix.lower()
-        try:
-            if suf in (".csv", ".tsv"):
-                cols, rows, meta = read_delimited(p)
-                t = _profile_table(rel, str(p), cols, rows, {"kind": suf.lstrip("."), **meta})
-                tables.append(t); units.update(t["header_units"]); units.update(t["dictionary_units"])
-            elif suf == ".xlsx":
-                for sh, (cols, rows) in read_xlsx_stdlib(p).items():
-                    t = _profile_table(f"{rel}::{sh}", str(p), cols, rows, {"kind": "xlsx", "sheet": sh})
-                    tables.append(t); units.update(t["header_units"]); units.update(t["dictionary_units"])
-            elif suf in (".db", ".sqlite", ".sqlite3"):
-                con = sqlite3.connect(f"file:{p.as_posix()}?mode=ro", uri=True)
-                try:
-                    for (tn,) in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall():
-                        st = tn.replace('"', '""')
-                        rc = con.execute(f'SELECT * FROM "{st}"')
-                        cols = [d[0] for d in (rc.description or [])]
-                        rows = [{cols[i]: ("" if rr[i] is None else str(rr[i])) for i in range(len(cols))} for rr in rc.fetchall()]
-                        t = _profile_table(f"{rel}::{tn}", str(p), cols, rows, {"kind": "sqlite", "table": tn})
-                        tables.append(t); units.update(t["header_units"]); units.update(t["dictionary_units"])
-                finally:
-                    con.close()
-        except Exception as exc:
-            warnings.append(f"Failed to read {rel}: {type(exc).__name__}: {exc}")
+        cl = c.strip().lower()
+        is_int_class = (
+            is_num and 2 <= len(distinct) <= 10
+            and all(abs(x - round(x)) < 1e-9 for x in nums)
+            and (cl == "y" or any(k in cl for k in CLASS_NAME_KWS))
+        )
+        is_cat = (not is_num and 2 <= len(distinct) <= 12) or is_int_class
+        if is_cat:
+            cat_cols.append(c)
+        elif is_num:
+            num_cols.append(c)
+
+    if cat_cols and num_cols:
+        chart_type = "grouped_comparison"
+        rationale = (
+            f"Categorical grouping variable `{cat_cols[0]}` paired with continuous outcomes (primary `{num_cols[0]}`): "
+            "2-panel figure combining (a) box + jitter + mean ± 95% CI with omnibus test and n=, and (b) top-2 discriminating features scatter with Okabe-Ito colors, distinct markers, and group centroids."
+        )
+        rejected = [
+            {"chart": "pie_chart", "reason": "Angles/areas cannot encode continuous means or within-group dispersion accurately."},
+            {"chart": "truncated_bar_chart", "reason": "Non-zero bar baselines visually exaggerate group differences."},
+            {"chart": "line_chart", "reason": "Unordered categorical groups must not be connected by lines implying continuity."},
+        ]
+    elif len(num_cols) >= 2:
+        chart_type = "scatter_regression"
+        rationale = (
+            f"Continuous multivariable data ({len(num_cols)} numeric columns, outcome `{num_cols[-1]}`): "
+            "2-panel figure combining (a) top-correlated predictor vs outcome scatter with OLS fit + 95% CI band, r, rho, R^2, p, n=, and (b) horizontal correlation forest plot across all predictors with Fisher-z 95% CIs and BH-FDR markers."
+        )
+        rejected = [
+            {"chart": "grouped_bar_chart", "reason": "Binning continuous predictors into bars discards quantitative spacing and hides scatter structure."},
+            {"chart": "dual_y_axis_line", "reason": "Independent dual y-axes invite arbitrary visual scaling distortion."},
+        ]
+    else:
+        chart_type = "distribution_panel"
+        rationale = "Single numeric variable available: histogram with median/IQR indicators preserves empirical distribution."
+        rejected = [{"chart": "3d_bar_chart", "reason": "3D perspective distorts bar heights and tick reading."}]
+
     return {
-        "case_id": str(case_obj.get("case_id") or ""),
-        "input_dir": str(input_dir),
-        "output_contract": case_obj.get("output_contract") or {},
-        "files": files,
-        "has_sqlite": any(t["meta"].get("kind") == "sqlite" for t in tables),
-        "data_tables": [t for t in tables if t["role"] == "data"],
-        "reference_tables": [t for t in tables if t["role"] == "reference"],
-        "combined_units": units,
-        "warnings": warnings,
+        "row_count": n,
+        "exact_duplicate_rows": dups,
+        "columns": cols,
+        "id_columns_excluded": id_cols,
+        "numeric_columns": num_cols,
+        "categorical_columns": cat_cols,
+        "header_units": _extract_header_units(cols),
+        "recommended_chart": {
+            "chart_type": chart_type,
+            "group_col": cat_cols[0] if cat_cols else None,
+            "x_col": cat_cols[0] if cat_cols else (num_cols[0] if num_cols else None),
+            "y_col": num_cols[0] if (cat_cols and num_cols) else (num_cols[-1] if num_cols else None),
+            "rationale": rationale,
+            "rejected_alternatives": rejected,
+            "palette": "Okabe-Ito colorblind-safe + grayscale-distinguishable markers",
+        },
     }
 
 
-def render_digest(prof: Dict[str, Any]) -> str:
+def _compute_snapshot_parity(sqlite_sources: List[Dict[str, Any]], tabular_sources: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    dbs = [t for db in sqlite_sources for t in db["tables"] if t.get("role") == "data"]
+    tabs = [t for t in tabular_sources if t.get("role") == "data"]
+    if not dbs or not tabs:
+        return None
+    bt = max(dbs, key=lambda t: t["row_count"])
+    bc = max(tabs, key=lambda t: t["row_count"])
+    c1 = {c.lower() for c in bt["columns"]}
+    c2 = {c.lower() for c in bc["columns"]}
+    return {
+        "sqlite_table": bt["table_name"],
+        "sqlite_rows": bt["row_count"],
+        "tabular_file": bc["file"],
+        "tabular_rows": bc["row_count"],
+        "row_count_match": bt["row_count"] == bc["row_count"],
+        "column_jaccard": round(len(c1 & c2) / max(1, len(c1 | c2)), 4),
+    }
+
+
+def inspect_viz_case(input_dir: Path, out_dir: Path) -> Dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    case_path = input_dir / "case.json" if (input_dir / "case.json").is_file() else input_dir / "input.json"
+    task_path = input_dir / "task.md"
+    case_data = json.loads(case_path.read_text(encoding="utf-8", errors="replace")) if case_path.is_file() else {}
+    task_md = task_path.read_text(encoding="utf-8", errors="replace") if task_path.is_file() else ""
+
+    sqlite_sources: List[Dict[str, Any]] = []
+    tabular_sources: List[Dict[str, Any]] = []
+    dict_units: Dict[str, str] = {}
+
+    for p in sorted(input_dir.rglob("*")):
+        if not p.is_file() or p.name in {"case.json", "input.json", "task.md"}:
+            continue
+        rel = str(p.relative_to(input_dir))
+        ext = p.suffix.lower()
+        if ext in {".db", ".sqlite", ".sqlite3"}:
+            conn = sqlite3.connect(f"file:{p.resolve()}?mode=ro", uri=True)
+            cur = conn.cursor()
+            cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;")
+            tnames = [r[0] for r in cur.fetchall()]
+            tables = []
+            for t in tnames:
+                cur.execute(f'PRAGMA table_info("{t}");')
+                cols = [r[1] for r in cur.fetchall()]
+                cur.execute(f'SELECT * FROM "{t}";')
+                rows = cur.fetchall()
+                role = _classify_role(t, cols)
+                if role == "reference":
+                    dict_units.update(_extract_dict_units(cols, rows))
+                prof = _profile_table(cols, rows)
+                prof["table_name"] = t
+                prof["role"] = role
+                tables.append(prof)
+            conn.close()
+            sqlite_sources.append({"file": rel, "path": str(p.resolve()), "sha256": _sha256(p), "tables": tables})
+        elif ext in {".csv", ".tsv"}:
+            raw = p.read_bytes().decode("utf-8-sig", errors="replace")
+            delim = "\t" if ext == ".tsv" else ","
+            try:
+                delim = csv.Sniffer().sniff("\n".join(raw.splitlines()[:10]), delimiters=",;\t|").delimiter
+            except Exception:
+                pass
+            rows_raw = [r for r in csv.reader(io.StringIO(raw), delimiter=delim) if any(c.strip() for c in r)]
+            cols = [h.strip() for h in rows_raw[0]] if rows_raw else []
+            rows = [tuple(r + [""] * max(0, len(cols) - len(r)))[:len(cols)] for r in rows_raw[1:]]
+            role = _classify_role(rel, cols)
+            if role == "reference":
+                dict_units.update(_extract_dict_units(cols, rows))
+            prof = _profile_table(cols, rows)
+            prof["file"] = rel
+            prof["path"] = str(p.resolve())
+            prof["sha256"] = _sha256(p)
+            prof["delimiter"] = delim
+            prof["kind"] = "delimited"
+            prof["role"] = role
+            tabular_sources.append(prof)
+        elif ext == ".xlsx":
+            cols, rows = read_xlsx_sheet(p)
+            role = _classify_role(rel, cols)
+            if role == "reference":
+                dict_units.update(_extract_dict_units(cols, rows))
+            prof = _profile_table(cols, rows)
+            prof["file"] = rel
+            prof["path"] = str(p.resolve())
+            prof["sha256"] = _sha256(p)
+            prof["kind"] = "xlsx"
+            prof["role"] = role
+            tabular_sources.append(prof)
+
+    parity = _compute_snapshot_parity(sqlite_sources, tabular_sources)
+    profile = {
+        "case_id": str(case_data.get("case_id") or case_data.get("id") or ""),
+        "input_dir": str(input_dir.resolve()),
+        "output_contract_keys": _extract_contract_keys(case_data),
+        "dictionary_units": dict_units,
+        "snapshot_parity": parity,
+        "sqlite_sources": sqlite_sources,
+        "tabular_sources": tabular_sources,
+        "case_hints": {
+            k: case_data[k] for k in ("chart_type", "x_col", "y_col", "group_col", "x_unit", "y_unit", "title", "table")
+            if k in case_data
+        },
+        "task_md_excerpt": task_md[:3500],
+    }
+    (out_dir / "viz_profile.json").write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
     lines = [
-        f"# Visualization Case Digest (`{prof.get('case_id')}`)",
-        "",
-        f"- Files: `{len(prof['files'])}` | Data Tables: `{len(prof['data_tables'])}` | Reference/Dict Tables: `{len(prof['reference_tables'])}` | SQLite: `{prof['has_sqlite']}`",
-        f"- Units: `{json.dumps(prof['combined_units'], ensure_ascii=False)}`",
-        f"- `output_contract`: `{json.dumps(prof['output_contract'], ensure_ascii=False)}`",
-        "",
+        f"# Visualization Plan & Chart Selection Digest (`case_id={profile['case_id']}`)",
+        f"- Required `output_contract` keys: `{profile['output_contract_keys']}`",
+        f"- Dictionary units extracted: `{dict_units}`",
     ]
-    for t in prof["data_tables"]:
-        lines += [
-            f"## Data: `{t['name']}` ({t['row_count']} rows, exact_dups={t['exact_duplicates']})",
-            f"- ID: `{t['id_columns']}` | Cat: `{t['categorical_columns']}` | Num: `{t['numeric_columns']}`",
-            "",
-        ]
-    for t in prof["reference_tables"]:
-        lines += [f"## Reference: `{t['name']}` ({t['row_count']} rows)", *[f"- {r}" for r in t["sample_rows"][:15]], ""]
-    if prof["warnings"]:
-        lines += ["## Warnings", *(f"- {w}" for w in prof["warnings"]), ""]
-    return "\n".join(lines) + "\n"
+    if parity:
+        lines.append(f"- Snapshot parity: `{parity['sqlite_table']}` ({parity['sqlite_rows']}) vs `{parity['tabular_file']}` ({parity['tabular_rows']}) match=`{parity['row_count_match']}` jaccard=`{parity['column_jaccard']}`")
+    for db in sqlite_sources:
+        for t in db["tables"]:
+            rc = t["recommended_chart"]
+            lines.append(f"- SQLite `{db['file']}::{t['table_name']}` (role=`{t['role']}`, rows={t['row_count']}, dups={t['exact_duplicate_rows']}, id_excl={t['id_columns_excluded']}): chart=`{rc['chart_type']}` ({rc['x_col']} vs {rc['y_col']})")
+    for tab in tabular_sources:
+        rc = tab["recommended_chart"]
+        lines.append(f"- Table `{tab['file']}` ({tab['kind']}, role=`{tab['role']}`, rows={tab['row_count']}, dups={tab['exact_duplicate_rows']}, id_excl={tab['id_columns_excluded']}): chart=`{rc['chart_type']}` ({rc['x_col']} vs {rc['y_col']})")
+    (out_dir / "viz_plan_digest.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return profile
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Inspect visualization case, tables, units & contract (v3).")
-    ap.add_argument("--input-dir", default="/input")
-    ap.add_argument("--out-dir", default="/app/work/viz")
-    args = ap.parse_args()
-    od = Path(args.out_dir); od.mkdir(parents=True, exist_ok=True)
-    prof = inspect_viz_case(Path(args.input_dir))
-    (od / "viz_profile.json").write_text(json.dumps(prof, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (od / "viz_digest.md").write_text(render_digest(prof), encoding="utf-8")
-    print(f"Profiled viz case={prof['case_id']!r}: {len(prof['data_tables'])} data, {len(prof['reference_tables'])} ref -> {od}")
+    parser = argparse.ArgumentParser(description="Inspect SQLite/CSV/TSV/XLSX data & recommend 2-panel publication chart (v4).")
+    parser.add_argument("--input-dir", default="/input")
+    parser.add_argument("--out-dir", default="/app/work/viz")
+    args = parser.parse_args()
+    prof = inspect_viz_case(Path(args.input_dir), Path(args.out_dir))
+    print(json.dumps({
+        "case_id": prof["case_id"],
+        "sqlite_sources": len(prof["sqlite_sources"]),
+        "tabular_sources": len(prof["tabular_sources"]),
+        "snapshot_parity": prof["snapshot_parity"],
+    }, ensure_ascii=False, indent=2))
     return 0
 
 

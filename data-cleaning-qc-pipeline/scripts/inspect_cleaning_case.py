@@ -17,10 +17,11 @@ import hashlib
 import io
 import json
 import re
+import sqlite3
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 REF_NAME_RE = re.compile(r"(dict|dictionary|rule|qc|unit|workorder|meta|schema|codebook|spec|readme|glossary)", re.I)
@@ -150,12 +151,52 @@ def read_xlsx_stdlib(path: Path) -> Dict[str, Tuple[List[str], List[Dict[str, st
     return out
 
 
+def read_sqlite_readonly(path: Path) -> Dict[str, Tuple[List[str], List[Dict[str, str]]]]:
+    """Read-only SQLite table loader returning {table_name: (cols, list_of_row_dicts)}."""
+    out: Dict[str, Tuple[List[str], List[Dict[str, str]]]] = {}
+    conn = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True)
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;")
+        for (tname,) in cur.fetchall():
+            cur.execute(f'PRAGMA table_info("{tname}");')
+            cols = [str(r[1]) for r in cur.fetchall()]
+            cur.execute(f'SELECT * FROM "{tname}";')
+            rows = [{cols[i]: ("" if v is None else str(v).strip()) for i, v in enumerate(rr)} for rr in cur.fetchall()]
+            out[tname] = (cols, rows)
+    finally:
+        conn.close()
+    return out
+
+
+def _detect_inline_unit_variants(cols: List[str], rows: List[Dict[str, str]]) -> Dict[str, List[str]]:
+    unit_pat = re.compile(r"^\s*[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?\s*([A-Za-zμµ°℃/%·*^\-¹²³⁻]{1,12})\s*$")
+    variants: Dict[str, List[str]] = {}
+    for c in cols:
+        found: List[str] = []
+        seen = set()
+        for r in rows:
+            v = str(r.get(c, "")).strip()
+            if not v or v.lower() in MISSING_TOKENS or v in SENTINELS or LOD_RE.match(v) or AGG_EXPR_RE.match(v):
+                continue
+            m = unit_pat.match(v)
+            if m:
+                u = m.group(1).strip()
+                if u and u not in seen:
+                    seen.add(u)
+                    found.append(u)
+        if found:
+            variants[c] = found[:12]
+    return variants
+
+
 def _profile_table(rel: str, full_path: str, cols: List[str], rows: List[Dict[str, str]], meta: Dict[str, Any]) -> Dict[str, Any]:
     role = "reference" if REF_NAME_RE.search(Path(rel).name) or (len(rows) <= 40 and any(k in " ".join(cols).lower() for k in ("target_unit", "min_val", "max_val", "qc_rule", "definition", "field_name"))) else "data"
     sigs = [tuple(str(r.get(c, "")).strip() for c in cols) for r in rows]
     exact_dups = len(rows) - len(set(sigs))
     header_units: Dict[str, str] = {}
     col_faults: List[Dict[str, Any]] = []
+    inline_unit_variants = _detect_inline_unit_variants(cols, rows)
     for c in cols:
         m = UNIT_HDR_RE.match(c)
         if m:
@@ -165,7 +206,11 @@ def _profile_table(rel: str, full_path: str, cols: List[str], rows: List[Dict[st
         sent = sum(1 for v in vals if v in SENTINELS)
         lod = sum(1 for v in vals if v and LOD_RE.match(v))
         agg = sum(1 for v in vals if v and AGG_EXPR_RE.match(v))
-        col_faults.append({"column": c, "missing": miss, "sentinels": sent, "below_lod": lod, "aggregate_pm": agg, "header_unit": header_units.get(c, "")})
+        col_faults.append({
+            "column": c, "missing": miss, "sentinels": sent, "below_lod": lod,
+            "aggregate_pm": agg, "header_unit": header_units.get(c, ""),
+            "inline_units": inline_unit_variants.get(c, []),
+        })
     return {
         "name": rel,
         "source_path": full_path,
@@ -175,6 +220,7 @@ def _profile_table(rel: str, full_path: str, cols: List[str], rows: List[Dict[st
         "columns": cols,
         "exact_duplicates": exact_dups,
         "header_units": header_units,
+        "inline_unit_variants": inline_unit_variants,
         "column_faults": col_faults,
         "sample_rows": rows[:4] if role == "data" else rows[:50],
         "meta": meta,
@@ -211,6 +257,10 @@ def inspect_cleaning_case(input_dir: Path) -> Dict[str, Any]:
                 for sh, (cols, rows) in read_xlsx_stdlib(p).items():
                     t = _profile_table(f"{rel}::{sh}", str(p), cols, rows, {"kind": "xlsx", "sheet": sh})
                     (ref_tables if t["role"] == "reference" else data_tables).append(t)
+            elif suf in (".db", ".sqlite", ".sqlite3"):
+                for tname, (cols, rows) in read_sqlite_readonly(p).items():
+                    t = _profile_table(f"{rel}::{tname}", str(p), cols, rows, {"kind": "sqlite", "table": tname})
+                    (ref_tables if t["role"] == "reference" else data_tables).append(t)
             elif suf in (".md", ".txt", ".json", ".yaml", ".yml") and rel.lower() != "case.json":
                 txt, enc, _ = detect_encoding_and_decode(p.read_bytes())
                 doc_excerpts.append({"rel_path": rel, "encoding": enc, "content": txt[:6000]})
@@ -240,16 +290,22 @@ def render_digest(prof: Dict[str, Any]) -> str:
     ]
     if prof["workorder"]:
         lines += ["## Explicit Workorder / Rules (`case.json`)", "```json", json.dumps(prof["workorder"], ensure_ascii=False, indent=2)[:4000], "```", ""]
-    lines.append("## Data Tables (Fault Profile)")
+    lines.append("## Data Tables (Fault-Signature Profile)")
     for t in prof["data_tables"]:
         m = t["meta"]
+        total_miss = sum(cf["missing"] for cf in t["column_faults"])
+        total_sent = sum(cf["sentinels"] for cf in t["column_faults"])
+        total_lod = sum(cf["below_lod"] for cf in t["column_faults"])
+        total_agg = sum(cf["aggregate_pm"] for cf in t["column_faults"])
         lines += [
-            f"### `{t['name']}` ({t['row_count']} rows x {t['col_count']} cols, exact_dups={t['exact_duplicates']}, enc={m.get('encoding')}, bom={m.get('has_bom')}, delim={m.get('delimiter')!r}, preamble={m.get('preamble_lines')}, mojibake={m.get('mojibake')})",
-            "| Column | Miss | Sent | <LOD | mean±SD | Header Unit |",
-            "|---|---:|---:|---:|---:|---|",
+            f"### `{t['name']}` ({t['row_count']} rows x {t['col_count']} cols, kind={m.get('kind')}, exact_dups={t['exact_duplicates']}, enc={m.get('encoding')}, bom={m.get('has_bom')}, delim={m.get('delimiter')!r}, preamble={m.get('preamble_lines')}, mojibake={m.get('mojibake')})",
+            f"- Fault totals: `missing={total_miss}`, `sentinels={total_sent}`, `below_lod={total_lod}`, `mean±SD_preserved={total_agg}`, `inline_unit_cols={list((t.get('inline_unit_variants') or {}).keys())}`",
+            "| Column | Miss | Sent | <LOD | mean±SD | Header Unit | Inline Units |",
+            "|---|---:|---:|---:|---:|---|---|",
         ]
         for cf in t["column_faults"]:
-            lines.append(f"| {cf['column']} | {cf['missing']} | {cf['sentinels']} | {cf['below_lod']} | {cf['aggregate_pm']} | {cf['header_unit']} |")
+            iu = ", ".join(cf.get("inline_units") or [])
+            lines.append(f"| {cf['column']} | {cf['missing']} | {cf['sentinels']} | {cf['below_lod']} | {cf['aggregate_pm']} | {cf['header_unit']} | {iu} |")
         lines.append("")
     if prof["reference_tables"]:
         lines.append("## Reference / Dictionary Tables (Full Embedded Preview)")
@@ -267,16 +323,107 @@ def render_digest(prof: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_scaffold_script(prof: Dict[str, Any], skill_scripts_dir: str = "/skills/weekly-skill/scripts") -> str:
+    """Emit a ready-to-customize reproduce_cleaning.py starter importing cleaning_toolkit."""
+    primary = prof["data_tables"][0] if prof["data_tables"] else None
+    src_path = primary["source_path"] if primary else "/input/data.csv"
+    kind = (primary.get("meta") or {}).get("kind", "csv") if primary else "csv"
+    sub_name = (primary.get("meta") or {}).get("sheet") or (primary.get("meta") or {}).get("table") or "" if primary else ""
+    cols = primary["columns"] if primary else []
+    header_units = (primary.get("header_units") or {}) if primary else {}
+    return f'''#!/usr/bin/env python3
+"""
+Starter scaffold generated by inspect_cleaning_case.py for case_id={prof.get("case_id")!r}.
+Customize target_units, qc_bounds, primary_keys, and workorder clauses VERBATIM from cleaning_digest.md
+before executing and writing /app/output/applied_rules.json + /app/output/data_quality_report.md.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, {skill_scripts_dir!r})
+import cleaning_toolkit as ct
+
+INPUT_FILE = Path({src_path!r})
+SOURCE_KIND = {kind!r}
+SOURCE_SUBNAME = {sub_name!r}
+OUT_DIR = Path("/app/output")
+OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+# Customize verbatim from data dictionary & workorder:
+PRIMARY_KEYS = {cols[:1]!r}
+TARGET_UNITS = {header_units!r}
+QC_BOUNDS = {{}}  # e.g. {{"strength (MPa)": (0.0, 120.0)}}
+SENTINELS = {{"-999", "-9999", "9999", "-999.0", "-9999.0", "9999.0"}}
+
+def load_source():
+    if SOURCE_KIND == "xlsx":
+        sheets = ct.read_xlsx_stdlib(INPUT_FILE)
+        return sheets[SOURCE_SUBNAME] if SOURCE_SUBNAME in sheets else next(iter(sheets.values()))
+    if SOURCE_KIND == "sqlite":
+        tabs = ct.read_sqlite_readonly(INPUT_FILE)
+        return tabs[SOURCE_SUBNAME] if SOURCE_SUBNAME in tabs else next(iter(tabs.values()))
+    c, r, _meta = ct.read_delimited_with_preamble(INPUT_FILE)
+    return c, r
+
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Inspect cleaning case, encodings, dictionaries & workorders (v4).")
+    cols, raw_rows = load_source()
+    clean_cols = [ct.fix_mojibake(c) for c in cols]
+    norm_rows = [{{clean_cols[i]: r.get(cols[i], "") for i in range(len(cols))}} for r in raw_rows]
+    dedup_keys = [ct.fix_mojibake(k) for k in PRIMARY_KEYS if ct.fix_mojibake(k) in clean_cols] or clean_cols[:1]
+    kept, dropped = ct.deduplicate_rows(norm_rows, dedup_keys)
+
+    convs, cleaned_rows = [], []
+    for r in kept:
+        flags, out_r = [], {{}}
+        for c in clean_cols:
+            if c in TARGET_UNITS or c in QC_BOUNDS:
+                res = ct.classify_and_clean_cell(r.get(c, ""), target_unit=TARGET_UNITS.get(c, ""), qc_bounds=QC_BOUNDS.get(c), sentinels=SENTINELS)
+                out_r[c] = res["clean"]
+                if res["conversion"]:
+                    convs.append({{"column": c, **res["conversion"]}})
+                if res["flag"] != "OK":
+                    flags.append(f"{{c}}:{{res['flag']}}")
+            else:
+                out_r[c] = ct.fix_mojibake(str(r.get(c, "")))
+        out_r["_qc_flags"] = ";".join(flags) if flags else "OK"
+        cleaned_rows.append(out_r)
+
+    out_cols = clean_cols + ["_qc_flags"]
+    ct.save_clean_csv(OUT_DIR / "cleaned_data.csv", cleaned_rows, out_cols)
+    if dropped:
+        ct.write_dropped_duplicates_csv(dropped, OUT_DIR / "dropped_duplicates.csv")
+    ct.write_strict_json(OUT_DIR / "unit_conversion_map.json", {{"conversions": convs}})
+    impact = ct.build_before_after_impact_table(norm_rows, cleaned_rows, list(TARGET_UNITS.keys()))
+    log_obj = {{"rows_raw": len(raw_rows), "rows_cleaned": len(cleaned_rows), "unit_conversions": convs, "duplicates_dropped": dropped, "before_after_impact": impact}}
+    ct.write_strict_json(OUT_DIR / "cleaning_log.json", log_obj)
+    qc = ct.compute_reconciled_qc_summary(OUT_DIR / "cleaned_data.csv", log_obj)
+    print(json.dumps(qc, ensure_ascii=False, indent=2))
+    return 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+'''
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Inspect cleaning case, encodings, dictionaries, SQLite & workorders (v5).")
     ap.add_argument("--input-dir", default="/input")
     ap.add_argument("--out-dir", default="/app/work/clean")
+    ap.add_argument("--emit-scaffold", default=None, help="Optional path to emit a starter reproduce_cleaning.py scaffold.")
+    ap.add_argument("--skill-scripts-dir", default="/skills/weekly-skill/scripts")
     args = ap.parse_args()
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     prof = inspect_cleaning_case(Path(args.input_dir))
     (out_dir / "cleaning_profile.json").write_text(json.dumps(prof, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (out_dir / "cleaning_digest.md").write_text(render_digest(prof), encoding="utf-8")
+    if args.emit_scaffold:
+        sp = Path(args.emit_scaffold)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text(render_scaffold_script(prof, args.skill_scripts_dir), encoding="utf-8")
     print(f"Inspected cleaning case={prof['case_id']!r}: {len(prof['data_tables'])} data, {len(prof['reference_tables'])} ref -> {out_dir}")
     return 0
 

@@ -1,25 +1,23 @@
-# Publication Visualization Rules (`data-research-viz-pub` v3)
+# Publication Visualization & Journal Export Rules
 
-## 1. Visual Encoding Selection & Rejected Alternatives
-- **Grouped continuous vs. categorical**: Jittered raw observations + mean ± 95% exact `t`-CI (`plot_grouped_jitter_ci`) + Welch ANOVA / BH-FDR significance brackets (`add_sig_bracket`). *Reject* pie charts and truncated bars starting above zero.
-- **Continuous vs. continuous**: Scatter + OLS trend line + 95% CI band + Pearson `r` / Spearman `rho` / `n` annotation (`plot_scatter_with_ci`).
-- **Multivariable model effects**: Standardized coefficient forest plot with 95% CI & zero reference line (`plot_forest_ci`).
-- **Colorblind & Grayscale Safety**: Always pair `OKABE_ITO` palette with distinct `MARKERS`/`LINESTYLES`.
+## 1. Chart-Type Selection Matrix
+| Data Structure & Goal | Recommended Chart | Visual Encoding | Explicitly Rejected Alternatives & Why |
+|---|---|---|---|
+| Categorical group (2–8 levels) vs Continuous outcome | Grouped mean ± 95% CI with overlaid individual points (or boxplot + jitter) | Position along shared continuous y-axis + Okabe-Ito color + group x-position + `n=` labels | Pie chart (angle/area distorts continuous comparison); plain bar chart without error bars or individual distribution; truncated y-axis bar chart (exaggerates differences) |
+| Continuous X vs Continuous Y (correlation / regression) | Scatter plot with OLS linear fit line & correlation/R^2 annotation | Horizontal/vertical position + marker shape/color (if grouped) + solid fit line | Grouped bar chart (destroys continuous ordering); dual y-axis without shared scale rationale |
+| Single continuous variable distribution | Histogram + median/IQR marker (or ECDF) | Position & bin count without smoothed density hallucination | 3D bar/cylinder chart (perspective distortion) |
 
-## 2. Mandatory Figure Elements
-- Axis titles with real source units (or explicit `[unit unspecified]`).
-- Per-group `n=...`, explicit error-bar definition (`mean ± 95% CI`), exact duplicate disclosure when present, and standalone caption in `/app/output/figure_caption.md`.
-- Dual export: `>= 300 DPI` PNG + editable pure-vector SVG (`svg.fonttype = "none"`, zero embedded `<image>`).
+## 2. Okabe-Ito Colorblind-Safe & Grayscale-Distinguishable Palette
+1. Blue: `#0072B2` (marker: circle `o`)
+2. Vermilion: `#D55E00` (marker: square `s`)
+3. Bluish Green: `#009E73` (marker: triangle `^`)
+4. Reddish Purple: `#CC79A7` (marker: diamond `D`)
+5. Orange: `#E69F00` (marker: inverted triangle `v`)
+6. Sky Blue: `#56B4E9` (marker: plus `+`)
+7. Dark Neutral (axes/text/fit line): `#1F2937`
 
-## 3. Using `pub_viz_toolkit.py` in `/app/output/reproduce_figure.py`
-```python
-import sys
-sys.path.insert(0, "/skills/weekly-skill/scripts")
-import pub_viz_toolkit as pvt
-
-pvt.setup_journal_style()
-fig, (ax1, ax2) = pvt.plt.subplots(1, 2, figsize=(10.0, 4.2))
-gsum = pvt.plot_grouped_jitter_ci(ax1, groups, "Value (unit)", "a  Group Comparison")
-fit = pvt.plot_scatter_with_ci(ax2, xs, ys, "X (unit)", "Y (unit)", "b  Relationship")
-pvt.save_dual_figure(fig, "/app/output/figure_main")
-```
+## 3. Journal Export Specifications
+- **Vector deliverable**: Editable SVG (`svg.fonttype = 'none'`) and PDF (`pdf.fonttype = 42` TrueType embedding) with zero embedded raster `<image>` tags.
+- **Raster deliverable**: PNG at `>= 300 DPI` (valid `pHYs` chunk indicating `>= 11811 pixels/meter`, width `>= 1000 px`).
+- **Minimum typography**: Axis tick labels `>= 8 pt`, axis titles `>= 9.5 pt`, panel label `A` bold `>= 12 pt` at final single-column (`85 mm`) or double-column (`178 mm`) print width.
+- **Mandatory Caption Elements**: Title sentence, plotted variables & units, sample size (`n=`), exact duplicate count disclosure, error-bar definition (`mean ± 95% CI` or `mean ± SD`), color/marker mapping, and statistical summary (`F/p` or `r/R^2`).

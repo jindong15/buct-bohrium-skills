@@ -80,8 +80,18 @@ def run_tests() -> None:
         assert cleaned_rows[3]["strength (MPa)"] == "100L"  # single-letter SI unit NOT stripped!
 
         ct.save_clean_csv(out1 / "cleaned_data.csv", cleaned_rows, ["sample_id", "strength (MPa)", "conc (mg/L)", "notes", "_qc_flags"])
+        ct.write_dropped_duplicates_csv(dropped, out1 / "dropped_duplicates.csv")
+        assert (out1 / "dropped_duplicates.csv").is_file() and "S1" in (out1 / "dropped_duplicates.csv").read_text(encoding="utf-8")
+        impact = ct.build_before_after_impact_table(rows, cleaned_rows, ["strength (MPa)", "conc (mg/L)"])
+        assert len(impact) == 2 and impact[0]["before_rows"] == 5 and impact[0]["after_rows"] == 4
         ct.write_strict_json(out1 / "unit_conversion_map.json", {"conversions": convs})
-        log_obj = {"unit_conversions": convs, "duplicates_dropped": dropped}
+        log_obj = {"rows_raw": 5, "rows_cleaned": 4, "unit_conversions": convs, "duplicates_dropped": dropped, "before_after_impact": impact}
+        ct.write_strict_json(out1 / "cleaning_log.json", log_obj)
+        (out1 / "applied_rules.json").write_text('{"primary_keys": ["sample_id"], "zero_imputation": true}\n', encoding="utf-8")
+        scaf_path = wk1 / "reproduce_cleaning_scaffold.py"
+        scaf_path.write_text(icc.render_scaffold_script(prof, str(SCRIPTS)), encoding="utf-8")
+        compile(scaf_path.read_text(encoding="utf-8"), str(scaf_path), "exec")
+        (out1 / "reproduce_cleaning.py").write_text(scaf_path.read_text(encoding="utf-8"), encoding="utf-8")
         qc = ct.compute_reconciled_qc_summary(out1 / "cleaned_data.csv", log_obj)
         assert qc["rows_cleaned"] == 4 and qc["below_lod_count"] == 1 and qc["sentinel_count"] == 1 and qc["aggregate_pm_preserved"] == 1
 
@@ -90,6 +100,18 @@ def run_tests() -> None:
 
         au = aco.audit(wk1 / "cleaning_profile.json", out1 / "cleaned_data.csv", out1, out1 / "data_quality_report.md", out1 / "result.json")
         assert au["passed"] and au["unit_conversions_verified"] == 2, f"Audit failed: {au}"
+
+        # ---- TEST 1b: SQLite read-only fallback ----
+        import sqlite3
+        in_db = td / "in_db"
+        in_db.mkdir()
+        conn = sqlite3.connect(str(in_db / "sample.db"))
+        conn.execute("CREATE TABLE agg (id TEXT, pressure_mpa REAL)")
+        conn.executemany("INSERT INTO agg VALUES (?, ?)", [("A", 10.5), ("B", 20.0), ("A", 10.5)])
+        conn.commit()
+        conn.close()
+        prof_db = icc.inspect_cleaning_case(in_db)
+        assert len(prof_db["data_tables"]) == 1 and prof_db["data_tables"][0]["exact_duplicates"] == 1
 
         # ---- TEST 2: Long-format grouped outlier detection (never pools scales!) ----
         lrows = [{"metric": "pH", "val": v} for v in ("7.0", "7.1", "7.0", "7.2", "7.1")] + \
@@ -101,12 +123,16 @@ def run_tests() -> None:
         cv, fac, st = ct.convert_unit_decimal("500", "mg·L⁻¹", "g/L")
         assert st == "converted" and str(cv.normalize()) == "0.5"
 
-        # ---- TEST 4: Negative guard — non-reversible unit map caught ----
+        # ---- TEST 4: Negative guards — non-reversible unit map & row-accounting mismatch ----
         ct.write_strict_json(out1 / "unit_conversion_map.json", {"conversions": [{"before_value": "100", "factor": "0.001", "after_value": "99"}]})
         au_bad = aco.audit(wk1 / "cleaning_profile.json", out1 / "cleaned_data.csv", out1, out1 / "data_quality_report.md", out1 / "result.json")
         assert not au_bad["passed"] and any("mismatch" in e.lower() for e in au_bad["errors"])
+        ct.write_strict_json(out1 / "unit_conversion_map.json", {"conversions": convs})
+        ct.write_strict_json(out1 / "cleaning_log.json", {"rows_raw": 10, "rows_cleaned": 9, "duplicates_dropped": dropped})
+        au_bad2 = aco.audit(wk1 / "cleaning_profile.json", out1 / "cleaned_data.csv", out1, out1 / "data_quality_report.md", out1 / "result.json")
+        assert not au_bad2["passed"] and any("row accounting" in e.lower() for e in au_bad2["errors"])
 
-    print("PASS: data-cleaning-qc-pipeline v4 self_test (BOM/preamble/mojibake, Decimal SI + neg-exp + 100L guard, mean±SD preserved, zero imputation, grouped outliers, reversibility audit)!")
+    print("PASS: data-cleaning-qc-pipeline v5 self_test (fault scan + scaffold + SQLite + Decimal SI + mean±SD + dropped_dups + impact table + row-accounting audit)!")
 
 
 if __name__ == "__main__":

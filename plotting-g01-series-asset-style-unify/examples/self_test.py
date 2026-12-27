@@ -219,17 +219,25 @@ def test_series_unification_v3() -> None:
         _make_png(out / "fig3.png", 500, 760, bg=(255, 255, 255))
         b2 = audit_series.audit_series(brief, style_cfg, mapping_cfg, out)
         assert not b2["passed"]
-        assert any("Palette mismatch" in e for e in b2["errors"]) or any("Palette drift" in w for w in b2["warnings"])
+        assert any("Palette mismatch" in e or "Palette drift" in e for e in b2["errors"])
         assert any("Node count mismatch" in e for e in b2["errors"])
 
-        # (5) Large raster background delta (dark vs white, RGB delta > 75) emits non-blocking warning (no false-positive block!)
+        # (5) Severe raster background drift (dark vs white, RGB delta > 75)
         _write_svg(out / "fig3.svg", 500, 760, color="#1D4ED8", font="Arial, sans-serif", nodes=3)
         _make_png(out / "fig3.png", 500, 760, bg=(20, 20, 25), accent=(29, 78, 216))
         b3 = audit_series.audit_series(brief, style_cfg, mapping_cfg, out)
-        assert b3["passed"], f"Background delta should be a non-blocking warning, got errors: {b3['errors']}"
-        assert any("background delta" in w.lower() for w in b3["warnings"])
+        assert not b3["passed"]
+        assert any("Severe raster background drift" in e for e in b3["errors"])
 
-    print("PASS: plotting-g01-series-asset-style-unify v4 self_test (3-figure SVG/PNG + panel badge + contact sheet + non-blocking bg delta + 4 fatal guards)!")
+        # (6) Accidental orientation flip vs anchor (fig1 is landscape 800x500; fig3 becomes portrait 500x760 without explicit orientation)
+        brief_no_orient = json.loads(json.dumps(brief))
+        brief_no_orient["figures"][2].pop("orientation", None)
+        _make_png(out / "fig3.png", 500, 760, bg=(255, 255, 255), accent=(29, 78, 216))
+        b4 = audit_series.audit_series(brief_no_orient, style_cfg, mapping_cfg, out)
+        assert not b4["passed"]
+        assert any("orientation flip" in e.lower() for e in b4["errors"])
+
+    print("PASS: plotting-g01-series-asset-style-unify v5 self_test (3-figure SVG/PNG + contact sheet + 6 negative guards)!")
 
 
 if __name__ == "__main__":

@@ -1,51 +1,48 @@
 ---
 name: data-multistep-analysis-agent
-description: Composable, transparent 4-step scientific data analysis Co-Pilot (v4) for SQLite databases, CSV/TSV, and .xlsx datasets. Provides a read-only workspace profiler (inspect_workspace.py), an importable pure-stdlib/scientific helper toolkit (sci_toolkit.py — SQL audit log, cleaning ledger with zero silent imputation, exact t-CI, Welch ANOVA, multivariable OLS + HC3 + VIF + BP, 3-way sensitivity, Okabe-Ito PNG/SVG plots, strict finite JSON, dotted-name-safe BackfillRegistry), and a non-destructive verifier (verify_deliverables.py) so the agent authors bespoke, question-driven analyses instead of generic black-box outputs.
+description: Fast checkpointed 5-stage scientific data analysis agent Skill (v5: Ingest -> Clean -> Stats -> 2-Panel Viz -> Report Backfill & Audit) supporting SQLite (.db/.sqlite/.sqlite3), CSV/TSV, and XLSX. Guarantees raw-input immutability, dictionary/ID filtering, integer-coded class detection, sql_audit_log.sql, cleaned_dataset + cleaned_dataset_dedup, exact Student-t / Welch ANOVA / multi-feature screening / multivariable OLS+VIF+HC3+BP+Cook's D, 3-track sensitivity (Full/Dedup/Outlier-Trimmed), Okabe-Ito 2-panel SVG + 300 DPI PNG, list-path backfill manifest (safe for dotted column names), merge-safe finite result.json, and non-brittle integrity auditing.
 ---
 
-# Multistep Scientific Data Analysis Co-Pilot (`data-multistep-analysis-agent` v4)
+# Multistep Scientific Data Analysis Agent (`data-multistep-analysis-agent` — v5)
 
-**Design principle**: Never force a rigid black-box report. Use the lightweight profiler + composable `sci_toolkit.py` library to write a **bespoke, question-specific `/app/output/reproduce_analysis.py`** that directly answers EVERY scientific question in `task.md`, produces **2–3 complementary non-redundant publication figures**, and passes non-destructive SHA-256 + contract + zero-drift verification.
+Turnkey, fully auditable 5-stage scientific data analysis pipeline: get a complete, publication-grade baseline across all 5 stages in ONE command, inspect the outputs and append any case-specific extra SQL/question insights freely, and verify zero-drift integrity in one non-brittle audit command.
 
-## Core Guardrails
-1. **Read Real Inputs First (Read-Only)**: Never mutate `/input`; separate `data` tables from `reference`/`dictionary` tables; exclude ID columns; log every SQLite query via `SQLAuditConnection` to `/app/output/sql_audit_log.sql`.
-2. **Zero Silent Imputation & Explicit Duplicates**: Map sentinel values (`-999`/`-9999`) to empty with `_qc_flags`; NEVER impute missing values silently. Always report exact duplicate counts and run **3-way sensitivity (`Full` / `Deduplicated` / `Outlier-Trimmed`)**.
-3. **Assumption-Checked Exact Inference**: Always report statistic, `df`, `p`, effect size, and finite 95% CI (exact Student-`t`, Holm/BH-FDR, Welch ANOVA, OLS `std_beta` + `VIF` + `SE_HC3` + Breusch-Pagan + Cook's D). Never claim causation from observational snapshots.
-4. **Honest Partial Degradation**: On empty/corrupt inputs, emit typed limits in `result.json` (`status: "partial"`) rather than crashing or fabricating data.
+## 5-Stage Checkpointed Architecture (`/app/work/pipeline/`)
+1. **Stage 1 — Ingest & Schema Alignment (`stage1_ingest.json` + `/app/output/sql_audit_log.sql`)**: Supports SQLite, CSV/TSV, and pure-stdlib `.xlsx`; separates `data_dictionary`/`metadata` tables from primary data tables; excludes ID columns (`id`, `row_id`, `1..N`); detects integer-coded class columns (`target`, `class`, `y`, `cultivar`, `origin`, `variety`, `species`); verifies SQLite-vs-CSV `snapshot_parity`; records raw SHA-256 digests.
+2. **Stage 2 — Audited Cleaning & QC (`stage2_clean.json` + `cleaned_dataset.csv` + `cleaned_dataset_dedup.csv` + `cleaning_rules.json`)**: Zero silent imputation; separates true `0`, missing, sentinels (`-999`/`-9999`), `<LOD`/`ND`/`BDL`, exact duplicates, and IQR/MAD outliers.
+3. **Stage 3 — Assumption-Checked Statistical Analysis (`stage3_stats.json`)**: Exact Student-`t` 95% CIs; for grouped designs (`>=2` groups), Welch & Classical ANOVA (`eta^2`, `omega^2`), Kruskal-Wallis (`epsilon^2`), Holm/BH-FDR post-hoc, and multi-feature screening (top 15 sorted by `eta^2`); for continuous multivariable designs, Pearson `r` (Fisher-z CI), Spearman `rho` (BH-FDR), and **multivariable OLS** (`R^2`, `adj_R^2`, `RMSE`, `F`, `beta`, `std_beta`, `SE`, `SE_HC3`, `t`, `p_BH`, `p_HC3`, `VIF`, residual normality, Breusch-Pagan, Cook's D); plus **3-track sensitivity** (`Full` / `Deduplicated` / `Outlier-Trimmed`).
+4. **Stage 4 — Publication 2-Panel Visualization (`stage4_viz.json` + `figure_main.svg` + `figure_main.png` + `reproduce.sh`)**: Okabe-Ito colorblind-safe vector SVG + `>= 300 DPI` PNG (+ PDF if `matplotlib` installed). Continuous multivariable: Panel `a` Observed vs Predicted (`y=x`) + Panel `b` correlation forest. Grouped: Panel `a` box+jitter+95% CI + Panel `b` top-2 discriminating features scatter.
+5. **Stage 5 — Report Backfill & Merge-Safe Packaging (`stage5_report_audit.json` + `backfill_manifest.json` + `analysis_report.md` + `result.json`)**: Complete Markdown tables, list-path backfill manifest (safe for dotted column names like `sepal.length`), strict finite JSON (`allow_nan=False`), and merge-safe `result.json` that never overwrites custom keys.
 
-## 4-Step Bespoke Workflow
+## Mandatory 3-Step Execution Workflow
 
 ```bash
 SKILL_DIR="/skills/weekly-skill"
-mkdir -p /app/work /app/output
 
-# Step 1 — Profile all inputs, SHA-256, tables, IDs, units, duplicates & task constraints
-python3 "$SKILL_DIR/scripts/inspect_workspace.py" --input-dir /input --out-dir /app/work
+# Step 1 — Run complete 5-stage checkpointed pipeline (or --resume-from 2..5)
+python3 "$SKILL_DIR/scripts/run_multistep_pipeline.py" \
+  --input-dir /input \
+  --work-dir /app/work/pipeline \
+  --out-dir /app/output \
+  --seed 42
+# Optional targeting flags: --table <tbl> --group-col <col> --target-col <col> --dpi 300
 ```
-Read `/input/task.md`, `/app/work/case_digest.md`, and `references/scientific-analysis-playbook.md`. Break down **every concrete scientific question** in the case.
 
-**Step 2 — Author & run `/app/output/reproduce_analysis.py` (`import sci_toolkit`)**:
-- Load data via `SQLAuditConnection` (if SQLite) or CSV/TSV/`.xlsx`.
-- Clean via `CleaningLedger.process(...)`; save `cleaned_data.csv` (and `cleaning_rules.json` / `cleaning_log.json`).
-- Compute tailored statistics for each question in `task.md` plus `three_way_sensitivity(...)`.
-- Generate **2–3 complementary Okabe-Ito publication figures** (300 DPI PNG + editable SVG via `save_pub_figure`, or `write_fallback_svg_bars` if matplotlib is absent) — NEVER plot the same univariate scatter twice.
-- Save structured finite JSON (`write_strict_json("/app/output/stats_summary.json", ...)`) and register headline numbers in `BackfillRegistry` (`/app/output/backfill_manifest.json`).
-
-**Step 3 — Author bespoke `/app/output/analysis_report.md` & `/app/output/result.json`**:
-- Directly answer every question in `task.md` with full parameter tables (OLS coefficients/SE/HC3/p_BH/CI/VIF, group means/post-hoc), assumption verdicts, 3-way sensitivity comparison, **statistical vs. practical significance**, chart selection rationale, limitations, and uncertainty.
-- Ensure `result.json` uses strict finite JSON (`allow_nan=False`), matches `case_id`, and satisfies 100% of `output_contract`.
+**Step 2 — Inspect `/app/output/analysis_report.md` & `/app/output/figure_main.png`**:
+- Review tables, sensitivity stability, and plot legibility.
+- Answer any extra case-specific questions from `/input/task.md` by appending prose directly to `/app/output/analysis_report.md` or custom keys to `/app/output/result.json` (audit is non-brittle and merge-safe).
 
 ```bash
-# Step 4 — Non-destructive verification (SHA-256, finite JSON, contract & <= 1e-4 backfill drift)
-python3 "$SKILL_DIR/scripts/verify_deliverables.py" \
-  --profile /app/work/case_profile.json \
-  --output-dir /app/output \
-  --report analysis_report.md \
-  --out-audit /app/work/audit_report.json
+# Step 3 — Cross-stage integrity, raw SHA-256, finite-JSON & list-path backfill audit
+python3 "$SKILL_DIR/scripts/audit_pipeline.py" \
+  --work-dir /app/work/pipeline \
+  --out-dir /app/output \
+  --case /input/case.json \
+  --out-audit /app/work/pipeline/final_audit.json
 ```
-Confirm `"passed": true` and `"error_count": 0`. Fix any reported drift or missing contract key without stripping custom analysis.
+Confirm `"passed": true` and `"error_count": 0`.
 
 ## Resources
-- Toolkit API & plot/stats playbook: `references/scientific-analysis-playbook.md`
-- Scripts: `scripts/inspect_workspace.py`, `scripts/sci_toolkit.py`, `scripts/verify_deliverables.py`
-- Offline self-test: `examples/self_test.py`
+- Stage schemas & rollback contract: `references/multistep-pipeline-spec.md`
+- Scripts: `scripts/run_multistep_pipeline.py`, `scripts/audit_pipeline.py`
+- End-to-end self-test (Concrete-like OLS+HC3 + Wine-like int-class + `--resume-from 3` + drift guard): `examples/self_test.py`

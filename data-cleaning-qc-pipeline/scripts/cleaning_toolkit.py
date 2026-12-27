@@ -26,7 +26,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from inspect_cleaning_case import read_delimited_with_preamble, read_xlsx_stdlib  # noqa: F401
+from inspect_cleaning_case import read_delimited_with_preamble, read_sqlite_readonly, read_xlsx_stdlib  # noqa: F401
 
 
 MOJIBAKE_FIXES = [
@@ -315,6 +315,67 @@ def write_strict_json(path: Path | str, obj: Any) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(_finite(obj), ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+def write_dropped_duplicates_csv(dropped: List[Dict[str, Any]], out_path: Path | str) -> None:
+    """Persist reversible duplicate-drop provenance to CSV (UTF-8, no BOM)."""
+    p = Path(out_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    cols = ["row_index", "primary_key", "duplicate_type", "reason"]
+    with p.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=cols)
+        w.writeheader()
+        for d in dropped:
+            w.writerow({
+                "row_index": d.get("row_index", ""),
+                "primary_key": "|".join(str(x) for x in (d.get("primary_key") or [])),
+                "duplicate_type": d.get("duplicate_type", ""),
+                "reason": d.get("reason", ""),
+            })
+
+
+def _observed_numeric_stats(vals: List[str]) -> Dict[str, Any]:
+    nums: List[float] = []
+    for v in vals:
+        s = str(v).strip()
+        if not s or s.lower() in MISSING_TOKENS or s in SENTINELS or LOD_RE.match(s) or AGG_EXPR_RE.match(s):
+            continue
+        try:
+            x = float(s)
+            if math.isfinite(x):
+                nums.append(x)
+        except ValueError:
+            continue
+    if not nums:
+        return {"n_numeric": 0, "min": None, "median": None, "mean": None, "max": None}
+    nums.sort()
+    return {
+        "n_numeric": len(nums),
+        "min": round(nums[0], 6),
+        "median": round(statistics.median(nums), 6),
+        "mean": round(sum(nums) / len(nums), 6),
+        "max": round(nums[-1], 6),
+    }
+
+
+def build_before_after_impact_table(
+    raw_rows: List[Dict[str, Any]],
+    cleaned_rows: List[Dict[str, Any]],
+    numeric_cols: Sequence[str],
+) -> List[Dict[str, Any]]:
+    """Summarize strictly observed numeric distributions before vs after cleaning (zero imputation/fabrication)."""
+    table: List[Dict[str, Any]] = []
+    for c in numeric_cols:
+        before = _observed_numeric_stats([str(r.get(c, "")) for r in raw_rows])
+        after = _observed_numeric_stats([str(r.get(c, "")) for r in cleaned_rows])
+        table.append({
+            "column": c,
+            "before_rows": len(raw_rows),
+            "after_rows": len(cleaned_rows),
+            "before": before,
+            "after": after,
+        })
+    return table
 
 
 def compute_reconciled_qc_summary(cleaned_csv: Path | str, log_obj: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

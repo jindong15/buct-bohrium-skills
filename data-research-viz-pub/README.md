@@ -1,10 +1,14 @@
-# Publication-Grade Research Data Visualization Co-Pilot (`data-research-viz-pub` v3)
+# data-research-viz-pub
 
-Composable 4-step visualization Co-Pilot for **Bohrium Playground · 2026-12** (`challenge-9562cc8d`, *Research Data Visualization*).
+Publication-grade scientific data visualization Skill supporting SQLite databases (`.db`/`.sqlite`/`.sqlite3`) and tabular CSV/TSV files (`challenge-9562cc8d`).
 
-## Architecture (v3)
-- **`scripts/inspect_viz_case.py`**: Read-only profiler separating data vs dictionary tables, extracting header/dict units, detecting ID & integer class columns, counting exact duplicates, and recording SHA-256 checksums.
-- **`scripts/pub_viz_toolkit.py`**: Importable plotting toolkit (Okabe-Ito palette + distinct markers, exact Student-`t` CI, jitter+CI, scatter+OLS 95% band, forest plot, significance brackets, dual `>= 300 DPI` PNG + editable pure-vector SVG, stdlib SVG fallback, `FigureManifest`, strict finite JSON).
-- **`scripts/audit_pub_figure.py`**: Non-destructive auditor verifying SHA-256 immutability, SVG purity (no `<image>`, valid XML), PNG header integrity, 1-to-1 `figure_data_manifest.json` ↔ `figure_caption.md` reconciliation, and `output_contract` compliance.
+## Key Capabilities
+- **Data-Driven Chart Selection Matrix**: Recommends optimal chart type and documents rejected alternatives (e.g., no pie charts for continuous group comparisons, no truncated bar baselines).
+- **Colorblind-Safe & Grayscale-Distinguishable Palette**: Uses the Okabe-Ito palette (`#0072B2`, `#D55E00`, `#009E73`, `#CC79A7`, `#E69F00`, `#56B4E9`) plus distinct marker geometry.
+- **Dual Publication Export**: Outputs editable vector SVG (`figure_main.svg`) + `>= 300 DPI` PNG (`figure_main.png`) + PDF (when `matplotlib` is installed), with a zero-dependency pure-Python SVG+PNG fallback.
+- **Standalone Caption & Data-Fidelity Audit**: Generates `figure_caption.md` and `figure_data_manifest.json` and reconciles plotted values back to the original SQLite/CSV data within `1e-4`.
 
-Offline self-test: `PYTHONDONTWRITEBYTECODE=1 python3 examples/self_test.py`
+## Quick Self-Test
+```bash
+python3 examples/self_test.py
+```

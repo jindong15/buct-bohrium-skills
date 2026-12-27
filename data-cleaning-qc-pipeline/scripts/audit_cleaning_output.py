@@ -130,7 +130,24 @@ def audit(
                 if not fp.is_file() or fp.stat().st_size == 0:
                     errors.append(f"Missing or empty contract output file: {rel}")
 
-    # 5. Report reconciliation check
+    # 5. Reproducibility & row-accounting provenance checks
+    for aux_name in ("applied_rules.json", "reproduce_cleaning.py"):
+        ap_f = output_dir / aux_name
+        if not ap_f.is_file() or ap_f.stat().st_size == 0:
+            warnings.append(f"Recommended provenance artifact missing or empty: {aux_name}")
+    log_p = output_dir / "cleaning_log.json"
+    if log_p.is_file():
+        try:
+            lobj = json.loads(log_p.read_text(encoding="utf-8", errors="replace"))
+            if "rows_raw" in lobj and rows_cleaned > 0:
+                dups_n = len(lobj.get("duplicates_dropped") or [])
+                expected_after = int(lobj["rows_raw"]) - dups_n
+                if expected_after != rows_cleaned and "rows_cleaned" in lobj and int(lobj["rows_cleaned"]) != rows_cleaned:
+                    errors.append(f"Row accounting mismatch: cleaning_log rows_cleaned={lobj['rows_cleaned']} vs CSV={rows_cleaned} (raw={lobj['rows_raw']}, dups={dups_n}).")
+        except Exception as exc:
+            warnings.append(f"Could not audit cleaning_log.json row accounting: {exc}")
+
+    # 6. Report reconciliation check
     if not report_path.is_file() or report_path.stat().st_size == 0:
         warnings.append(f"Missing or empty data_quality_report.md: {report_path}")
     else:
